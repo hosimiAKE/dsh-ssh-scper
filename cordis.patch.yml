@@ -1,0 +1,6 @@
+# dsh-ssh-scper bundle patch: inserts the Host half into the profile.
+# The plugin needs no configuration: connections, credentials and the active
+# channel live in its own encrypted vault under $DSH_HOME/dsh-ssh-scper/.
+- insert:
+    - id: dsh-ssh-scper
+      name: 'dsh-ssh-scper'

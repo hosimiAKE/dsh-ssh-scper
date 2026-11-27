@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36">
+  <defs>
+    <linearGradient id="sshscperIconA" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#5b8def"/>
+      <stop offset="1" stop-color="#2f6bd8"/>
+    </linearGradient>
+  </defs>
+  <rect x="4" y="6" width="28" height="18" rx="3.2" fill="none" stroke="url(#sshscperIconA)" stroke-width="2.6"/>
+  <path d="M9.5 12.2 13 15.6l-3.5 3.4" fill="none" stroke="#2f6bd8" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M15.6 19h5.6" fill="none" stroke="#2f6bd8" stroke-width="2.4" stroke-linecap="round"/>
+  <path d="M12.5 28.5h11" fill="none" stroke="#2f6bd8" stroke-width="2.6" stroke-linecap="round"/>
+  <path d="M18 24.4v4.1" fill="none" stroke="#2f6bd8" stroke-width="2.2" stroke-linecap="round"/>
+  <circle cx="28.2" cy="9" r="2.1" fill="#45c08a"/>
+</svg>

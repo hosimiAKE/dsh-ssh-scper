@@ -1,0 +1,11 @@
+node_modules/
+*.tgz
+
+# Generated on first run by test-ssh-server/server.py — never committed.
+test-ssh-server/host_key
+test-ssh-server/host_key_fingerprint.txt
+test-ssh-server/client_key
+test-ssh-server/client_key.pub
+test-ssh-server/workspace/
+test-ssh-server/__pycache__/
+__pycache__/

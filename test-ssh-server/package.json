@@ -1,0 +1,6 @@
+{
+  "name": "dsh-ssh-scper-test-ssh-server",
+  "private": true,
+  "type": "commonjs",
+  "description": "Loopback-only SSH/SFTP test double used by the plugin's verification suites. CommonJS because verify.js is a plain Node script; the plugin itself is ESM."
+}

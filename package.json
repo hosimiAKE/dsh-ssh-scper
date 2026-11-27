@@ -1,0 +1,59 @@
+{
+  "name": "dsh-ssh-scper",
+  "version": "0.4.0",
+  "description": "SSH remote workspace for DeepSeek Harness: manage encrypted SSH/SCP connections in the Web GUI and let the agent read, edit, search, transfer and run commands on the remote host as if it were the workspace. Clicking a file path in the conversation previews the remote file in the right Sidebar.",
+  "type": "module",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/hosimiAKE/dsh-ssh-scper.git"
+  },
+  "homepage": "https://github.com/hosimiAKE/dsh-ssh-scper#readme",
+  "bugs": {
+    "url": "https://github.com/hosimiAKE/dsh-ssh-scper/issues"
+  },
+  "keywords": [
+    "dsh-plugin",
+    "deepseek-harness",
+    "ssh",
+    "sftp",
+    "remote-workspace"
+  ],
+  "icon": "./icon.svg",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "lib",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "ssh2": "^1.17.0"
+  },
+  "dsh": {
+    "manifestVersion": 1,
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-settings"
+      ]
+    }
+  }
+}

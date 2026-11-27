@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "SSH remote workspace",
+    "description": "Manage encrypted SSH/SCP connections in Settings > SSH Remote. The New workspace flow lets you choose a local folder or a remote SSH workspace; sessions in a remote workspace read, write, edit, search and run commands on the remote host. Clicking a file path in a conversation previews that remote file in the right Sidebar. Credentials are stored with Windows DPAPI, host keys are pinned after you confirm the SHA256 fingerprint, and existing connections can be imported from SSH-SCP-er."
+  }
+}
