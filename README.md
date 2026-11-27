@@ -26,6 +26,28 @@ Clone this repository, then:
    the Web page.
 3. Open **Settings → SSH / SCP-er**.
 
+### What a source install needs
+
+The plugin is plain JavaScript, but its one dependency — `ssh2` — is fetched over
+git from GitHub during the install. Two things are worth knowing before you
+start, because both surface as errors rather than prompts:
+
+- **`git` must be on `PATH`.** Without it the install stops at
+  `ERR_PNPM_GIT_RESOLVE_FAILED`. Run `git --version` in the environment that
+  launches DeepSeek Harness; a Git install that did not put its `cmd` directory
+  on `PATH` fails here even though git works in a terminal that adds it.
+- **`ssh2` asks to run build scripts, which pnpm declines by default.** A raw
+  `dsh plugin add` therefore ends with `ERR_PNPM_IGNORED_BUILDS` naming `ssh2`
+  and `cpu-features` and exits non-zero, even though the package is installed.
+  The plugin manager surfaces the same list as a build-approval prompt.
+  Approving it is optional: those scripts only build the optional native
+  accelerator, and without it `ssh2` runs in pure JavaScript — which is how the
+  26 checks below were run.
+
+Both are properties of installing from a repository rather than a published
+package; a prebuilt tarball would not need `git`. Once installed, the package
+management step is not repeated.
+
 ## Configure a channel
 
 1. **New connection**: host, port, username, authentication (password or private
