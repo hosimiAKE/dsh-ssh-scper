@@ -104,6 +104,26 @@ await check('ssh: exec stdout/stderr/exit code', async () => {
   assert.match(ok.stderr, /warn/)
 })
 
+await check('ssh: a dead transport is detected and connect() rebuilds it', async () => {
+  const profile = await vault.get(profileId)
+  const probe = new RemoteConnection(profile, { localWorkspaceRoot: process.cwd() })
+  await probe.connect({ prepareHelper: false })
+  assert.equal(probe.isAlive(), true)
+  // Simulate the transport loss that follows an idle NAT/sshd timeout or the
+  // machine sleeping: ssh2 keeps the client object, but every call throws
+  // "Not connected" from now on.
+  probe.client._sock.destroy()
+  await new Promise((resolve) => setTimeout(resolve, 200))
+  assert.equal(probe.isAlive(), false)
+  const started = Date.now()
+  await probe.connect({ prepareHelper: false })
+  assert.equal(probe.isAlive(), true)
+  const result = await probe.exec('echo reconnected')
+  assert.equal(result.stdout.trim(), 'reconnected')
+  assert.ok(Date.now() - started >= 1, 'a rebuild must perform a real handshake')
+  await probe.dispose()
+})
+
 const writeLocal = async (relative, content) => {
   const absolute = `${connection.remoteRoot.replace(/\/$/, '')}/${relative}`
   await connection.writeFile(absolute, Buffer.from(content, 'utf8'))
@@ -309,6 +329,39 @@ await check('workspace: placeholder + DSH workspace + session binding', async ()
   assert.ok(listed.workspaces.some((row) => row.workspaceId === created.workspaceId && row.present === true))
   await manager.removeRemoteWorkspace(created.workspaceId)
   assert.equal(await vault.findWorkspaceMapping(created.path), null)
+})
+
+await check('workspace: a dead binding connection is replaced by a live one', async () => {
+  const entities = new Map()
+  const registry = {
+    create: async (path, title) => {
+      const id = `reconnect-ws-${entities.size + 1}`
+      const entity = { id, path, title, setTitle: async (next) => { entity.title = next } }
+      entities.set(id, entity)
+      return entity
+    },
+    get: (id) => entities.get(id),
+  }
+  const manager = new RemoteWorkspace({
+    get: (name) => (name === 'workspaceRegistry' ? registry : undefined),
+    on: () => () => {},
+  }, vault)
+  const created = await manager.createRemoteWorkspace({ connectionId: profileId, remoteRoot: '.', name: 'reconnect' })
+  const agent = { session: { id: 'reconnect-session', header: { cwd: created.path } } }
+  const first = await manager.connectionForAgent(agent)
+  assert.equal(first.isAlive(), true)
+  first.client._sock.destroy()
+  await new Promise((resolve) => setTimeout(resolve, 200))
+  assert.equal(first.isAlive(), false)
+  // The next tool call must not reuse the cached corpse: it has to handshake
+  // again and return a usable channel.
+  const second = await manager.connectionForAgent(agent)
+  assert.notEqual(second, first)
+  assert.equal(second.isAlive(), true)
+  const result = await second.exec('echo workspace-reconnected')
+  assert.match(result.stdout, /workspace-reconnected/)
+  await manager.removeRemoteWorkspace(created.workspaceId)
+  await manager.dispose()
 })
 
 await check('workspace: local directory listing for the Local tab', async () => {

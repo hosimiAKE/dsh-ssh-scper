@@ -117,6 +117,8 @@ class RemoteWorkspace {
     this.remoteSessionIds = new Set()
     /** @type {Map<string, {connection: RemoteConnection|null, promise: Promise<RemoteConnection>|null}>} workspace bindings cache */
     this.bindingConnections = new Map()
+    /** @type {Promise<RemoteConnection|null>|null} in-flight reconnection of the global channel */
+    this.reconnectPromise = null
     /** @type {Array<{token:string, at:number, profiles:object[]}>} */
     this.imports = []
     this.enabled = false
@@ -156,8 +158,41 @@ class RemoteWorkspace {
   activeConnection() {
     if (!this.enabled || this.activeId === null) return null
     const connection = this.live.get(this.activeId)
-    if (connection === undefined) return null
+    if (connection === undefined || !connection.isAlive()) return null
     return connection
+  }
+
+  /**
+   * The live connection for the legacy global channel, rebuilt when its
+   * transport died. Returns null when the channel is off or cannot reconnect.
+   * @returns {Promise<RemoteConnection|null>}
+   */
+  async ensureActiveConnection() {
+    const current = this.activeConnection()
+    if (current !== null) return current
+    if (this.reconnectPromise !== null) return this.reconnectPromise
+    if (!this.enabled || this.activeId === null) return null
+    const id = this.activeId
+    this.reconnectPromise = (async () => {
+      const stale = this.live.get(id)
+      if (stale !== undefined) {
+        this.live.delete(id)
+        await stale.dispose().catch(() => {})
+      }
+      const profile = await this.vault.get(id).catch(() => null)
+      if (profile === null) return null
+      const connection = new RemoteConnection(profile, { connectTimeoutMs: 20_000, localWorkspaceRoot: process.cwd() })
+      try {
+        await connection.connect()
+      } catch (error) {
+        this.lastError = String(error?.message ?? error)
+        return null
+      }
+      this.live.set(id, connection)
+      this.lastError = null
+      return connection
+    })().finally(() => { this.reconnectPromise = null })
+    return this.reconnectPromise
   }
 
   /** Public state snapshot for the Settings page. */
@@ -199,8 +234,13 @@ class RemoteWorkspace {
     if (profile === null) throw new VaultError('找不到该连接。', 'UNKNOWN_CONNECTION')
     const existing = this.live.get(id)
     if (existing !== undefined) {
-      await this.setActive(id, options)
-      return this.describeLive(id)
+      if (existing.isAlive()) {
+        await this.setActive(id, options)
+        return this.describeLive(id)
+      }
+      // A cached channel whose transport died must be rebuilt, not reused.
+      this.live.delete(id)
+      await existing.dispose().catch(() => {})
     }
     // Switching channels must not leave the previous host connected.
     const previousActiveId = this.activeId
@@ -607,7 +647,15 @@ class RemoteWorkspace {
       entry = { connection: null, promise: null }
       this.bindingConnections.set(key, entry)
     }
-    if (entry.connection !== null) return entry.connection
+    if (entry.connection !== null) {
+      if (entry.connection.isAlive()) return entry.connection
+      // Reusing a cached channel after its transport died answers every tool
+      // call with ssh2's bare "Not connected"; rebuild it instead.
+      const dead = entry.connection
+      entry.connection = null
+      entry.promise = null
+      await dead.dispose().catch(() => {})
+    }
     if (entry.promise === null) {
       entry.promise = (async () => {
         const profile = await this.vault.get(mapping.connectionId)
@@ -622,9 +670,12 @@ class RemoteWorkspace {
         this.lastError = null
         return connection
       })().catch((error) => {
-        entry.promise = null
         this.lastError = String(error?.message ?? error)
         throw error
+      }).finally(() => {
+        // The cache is keyed on `connection`, not on `promise`: a settled
+        // promise must not make a later call reuse a channel that has died.
+        entry.promise = null
       })
     }
     return entry.promise
@@ -634,7 +685,7 @@ class RemoteWorkspace {
   async connectionForAgent(agent) {
     const mapping = await this.bindingForAgent(agent)
     if (mapping !== null) return this.connectionForBinding(mapping)
-    return this.activeConnection()
+    return this.ensureActiveConnection()
   }
 
   /**
