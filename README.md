@@ -17,36 +17,44 @@ longer ends in "file not found".
 
 ## Install
 
-Clone this repository, then:
+Install the package; a checkout is only needed to develop it.
 
 1. In DeepSeek Harness open **Settings → Plugins → Add plugin** (or use
-   `plugin_manager install_bundle` with this directory) and add the repository
-   folder.
-2. Restart DeepSeek Harness when the plugin manager asks for it, then refresh
-   the Web page.
-3. Open **Settings → SSH / SCP-er**.
+   `plugin_manager install_bundle`) and name `dsh-ssh-scper` (from npm, once
+   published), its `name@version`, or the absolute path of a packed `.tgz`
+   built with `npm pack`.
+2. The first run of a **package** install (npm name or `.tgz`) stops with
+   `ERR_PNPM_IGNORED_BUILDS` naming `ssh2` and `cpu-features`. pnpm 11 blocks
+   dependency build scripts until the profile allows them, and DSH treats that
+   run as a failed install: it restores the profile's `package.json` and
+   `pnpm-lock.yaml` and reports both names as pending builds. Approve them and
+   retry once; the second run succeeds. dshmarket offers the same step as
+   **Allow build scripts and retry**.
+3. Let the plugin manager recompose (or restart DeepSeek Harness when it asks),
+   then refresh the Web page.
+4. Open **Settings → SSH / SCP-er**.
 
-### What a source install needs
+### Why the build approval
 
-The plugin is plain JavaScript, but its one dependency — `ssh2` — is fetched over
-git from GitHub during the install. Two things are worth knowing before you
-start, because both surface as errors rather than prompts:
+`ssh2` builds an optional native crypto accelerator, and `cpu-features` is its
+optional dependency; neither is required. When the approval is granted on a
+machine without a matching compiler toolchain, both scripts log a failure and
+`ssh2` runs in pure JavaScript — which is how the checks below were run.
+Approval is a profile-level permission (`allowBuilds` in the profile's
+`pnpm-workspace.yaml`), not a plugin setting, so it is asked once per profile.
 
-- **`git` must be on `PATH`.** Without it the install stops at
-  `ERR_PNPM_GIT_RESOLVE_FAILED`. Run `git --version` in the environment that
-  launches DeepSeek Harness; a Git install that did not put its `cmd` directory
-  on `PATH` fails here even though git works in a terminal that adds it.
-- **`ssh2` asks to run build scripts, which pnpm declines by default.** A raw
-  `dsh plugin add` therefore ends with `ERR_PNPM_IGNORED_BUILDS` naming `ssh2`
-  and `cpu-features` and exits non-zero, even though the package is installed.
-  The plugin manager surfaces the same list as a build-approval prompt.
-  Approving it is optional: those scripts only build the optional native
-  accelerator, and without it `ssh2` runs in pure JavaScript — which is how the
-  26 checks below were run.
+### Source install (development)
 
-Both are properties of installing from a repository rather than a published
-package; a prebuilt tarball would not need `git`. Once installed, the package
-management step is not repeated.
+Clone the repository, run `npm install` in it (a linked directory resolves
+`ssh2` from its own `node_modules`), then add the folder itself as the plugin.
+pnpm records a directory dependency as `link:`, so the checkout is live (after a
+restart or reload) and edits need no repacking. No build approval is involved in
+this form.
+
+Installing straight from the Git repository URL instead needs **`git` on `PATH`
+of the process that launches DeepSeek Harness**. Without it the install stops at
+`ERR_PNPM_GIT_RESOLVE_FAILED` even when git works in a terminal that adds it. A
+published package or tarball does not need git.
 
 ## Configure a channel
 

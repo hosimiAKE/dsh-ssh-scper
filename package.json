@@ -37,6 +37,7 @@
     "README.md"
   ],
   "engines": {
+    "dsh": "^0.2.2-rc.5",
     "node": ">=20"
   },
   "dependencies": {
