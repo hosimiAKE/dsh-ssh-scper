@@ -4,6 +4,11 @@ Verified on 2026-12-15 against DSH 0.3.0-rc.2, dshmarket 1.88.1,
 pnpm 11.28.5, and npm 12.2.3. Re-check these steps after a DSH, pnpm, or npm
 major upgrade.
 
+Current release status: `dsh-ssh-scper@0.5.0` is published on npm
+(`dist-tags.latest` is `0.5.0`, 633,011-byte tarball, integrity verified), the
+GitHub catalog entry is merged, and the repo main branch contains the release
+commit.
+
 ## Publish a release
 
 Prerequisites: publish access to the npm package and an npm account with
@@ -29,10 +34,25 @@ npm view dsh-ssh-scper version engines.dsh repository.url dist.tarball
 ```
 
 Do not run these from a profile directory. The package is unscoped, so
-`npm publish` needs no `--access public`. The name was unclaimed when this was
-written; if it has since been claimed by the same account, publish a new
-version instead of reusing one. When a passkey prompt opens in the browser,
-approve it there; npm retries the publish by itself.
+`npm publish` needs no `--access public`. Bump `version` for another release;
+never reuse a version that is already in the registry. When npm prints
+`Authenticate your account at`, press Enter to open the browser page, choose
+the passkey/security key, and approve it there; npm retries and prints
+`+ dsh-ssh-scper@<version>`.
+
+### A new package name on the first publish
+
+For a brand-new package name, npm can answer `+ dsh-ssh-scper@0.5.0` while the
+registry document first contains only a `0.0.0-stage` placeholder, then fill in
+the real version a couple of minutes later. In the 2026-12-15 run this window
+was about 2.5 minutes, and a retry during it returned
+`E409 Cannot publish over previously staged version "0.5.0"` (do not bump the
+version to work around that). Treat the release as ready only when the
+registry document has `dist-tags.latest` equal to the new version, the matching
+tarball downloads, and its shasum/integrity match. If it still does not appear,
+run `npm stage list`; a staged version can be approved with 2FA on npmjs.com's
+Staged Packages page or with `npm stage approve <stage-id>`. Staging is not a
+reason to resubmit the catalog entry or change the version immediately.
 
 ### The published tarball
 
@@ -105,6 +125,14 @@ A publish is not verified by its success message alone:
    to the npm package in the Plugins page/market; a linked checkout does not
    exercise the published tarball.
 
+Measured for 0.5.0 on 2026-12-15: a fresh scratch profile installed
+`dsh-ssh-scper@0.5.0` from npm in 15.6 s with exit code 0, no `allowBuilds`
+entry, one added package, and the automatic
+`minimumReleaseAgeExclude: [dsh-ssh-scper@0.5.0]` entry from pnpm. The
+composed config printed the bundle row, the installed import exposed
+`RemoteWorkspace, apply, inject, name`, and `ssh2` resolved inside the installed
+package at 1.17.0.
+
 Desktop's running profile belongs to the app. Install into it from the Plugins
 page or dshmarket, not with `dsh plugin --profile desktop`.
 
@@ -128,6 +156,10 @@ prefers that repo-verified npm package over a release tarball or GitHub source.
 For future releases keep `repository.url` pointed at this repository, bump
 `version`, publish, and let the catalog rebuild pick up the version. Writing a
 custom registry JSON or format-1 Discover index is not part of this listing.
+The catalog's `build-site.yml` workflow runs on a daily schedule at 02:23 UTC
+(10:23 Asia/Shanghai) as well as on repository pushes and workflow runs, so
+allow for the next catalog refresh after publishing. The catalog site reported
+`npm: null` immediately after the 2026-12-15 release, before that refresh.
 
 For reference, the merged entry is:
 
