@@ -43,6 +43,9 @@
   "dependencies": {
     "ssh2": "^1.17.0"
   },
+  "bundledDependencies": [
+    "ssh2"
+  ],
   "dsh": {
     "manifestVersion": 1,
     "bundle": {

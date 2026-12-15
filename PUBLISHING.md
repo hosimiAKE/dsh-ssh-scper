@@ -1,214 +1,142 @@
 # Publishing and marketplace listing
 
-The DSH-specific facts below were first measured on the DSH 0.2.2-rc.5
-installation and its dshmarket 1.73.8 package. The current plugin manifest
-targets DSH 0.3.0-rc.2; re-check these facts after a DSH upgrade.
+Verified on 2026-12-15 against DSH 0.3.0-rc.2, dshmarket 1.88.1,
+pnpm 11.28.5, and npm 12.2.3. Re-check these steps after a DSH, pnpm, or npm
+major upgrade.
 
-## Quick path (verified on this machine, DSH 0.2.2-rc.5)
+## Publish a release
+
+Prerequisites: publish access to the npm package and an npm account with
+two-factor authentication enabled for authorization and publishing. Current npm
+releases authenticate an interactive publish through a browser passkey /
+security key; `npm login --auth-type=web` starts that flow and writes the token
+to the user npmrc. Use npm 12 or newer (it requires Node 24.15+; DSH 0.3's
+bundled Node 24.22.3 is sufficient). A package-scoped credential or an old
+bypass-2FA token is not needed.
 
 ```sh
-npm login                  # browser flow; the token lands in ~/.npmrc
-npm whoami                 # must print your npm user name
-npm pack --dry-run         # 16 files
-npm publish                # add --otp=<code> if the account uses auth-and-writes
-npm view dsh-ssh-scper version engines.dsh
+npm login --auth-type=web
+npm whoami                    # must print the publishing account
+npm ci --ignore-scripts       # clean, lockfile-pinned dependencies, no native builds
+node --check index.js
+node --check client.js
+node --test test/local-paths.mjs test/preview.mjs test/preview-routing.mjs
+node --test test/routes.mjs
+node test/render-check.mjs   # needs react + react-dom available
+npm pack --dry-run --json
+npm publish
+npm view dsh-ssh-scper version engines.dsh repository.url dist.tarball
 ```
 
-The name is unscoped, so no `--access public`; `registry.npmjs.org/dsh-ssh-scper`
-answered 404 before the first release, which is what keeps it available. Do not
-run these from a profile directory.
+Do not run these from a profile directory. The package is unscoped, so
+`npm publish` needs no `--access public`. The name was unclaimed when this was
+written; if it has since been claimed by the same account, publish a new
+version instead of reusing one. When a passkey prompt opens in the browser,
+approve it there; npm retries the publish by itself.
 
-### What the install pipeline does with the tarball (measured)
+### The published tarball
 
-A scratch profile (`dsh plugin --profile scpertest add <abs>/dsh-ssh-scper-0.4.0.tgz`)
-failed once, then succeeded:
+`package.json` declares `"bundledDependencies": ["ssh2"]`. `npm pack` therefore
+adds ssh2 and all of its transitive runtime dependencies to the tarball, in
+addition to the files listed in the package's `files` array. On a clean
+`npm ci --ignore-scripts` install this is 375 entries (about 634 KB compressed):
+the plugin's 16 own files plus `node_modules/{ssh2,asn1,bcrypt-pbkdf,tweetnacl,
+safer-buffer,cpu-features,nan,buildcheck}`.
 
-1. First run: exit 1 with `[ERR_PNPM_IGNORED_BUILDS] Ignored build scripts:
-   cpu-features@0.0.10, ssh2@1.17.0`. This path leaves the dependency and the
-   lockfile in place — it does not roll back.
-2. Add to that profile's `pnpm-workspace.yaml`, then rerun the same command:
-   ```yaml
-   allowBuilds:
-     ssh2: true
-     cpu-features: true
-   ```
-   The rerun exits 0. Both native builds fail (no usable toolchain here:
-   `cpu-features` cannot detect a compiler, `ssh2`'s gyp sees
-   `enable_thin_lto is not defined`) and both failures are tolerated — ssh2
-   falls back to its pure-JavaScript crypto.
-3. With `dsh-ssh-scper` in `dsh.profile.bundles`,
-   `dsh --profile scpertest --dump-config` prints the composed row:
+Bundling is deliberate. ssh2 declares an optional native crypto build in its
+`install` script; pnpm 11 blocks that script with
+`ERR_PNPM_IGNORED_BUILDS`, and npm 12 turns dependency scripts off by default.
+The plugin only needs ssh2's pure-JavaScript implementation. Bundling it lets
+an npm install finish in a fresh DSH profile without `allowBuilds`, a compiler,
+or an install-script approval. Using a clean install with scripts disabled
+before packing also ensures no local native `.node` binary for the publisher's
+platform leaks into the published tarball. If ssh2 is upgraded, run
+`npm ci --ignore-scripts`, review the new packed file list, and test the tarball
+again. This is also why the npm tarball is larger than an old source-only
+release.
+
+Other manifest invariants:
+
+- `engines.dsh` declares the supported host line (`^0.3.0-rc.2`, verified on
+  DSH 0.3.0-rc.2). DSH checks it at install time and at every bundle selection;
+  widen it only after verifying a newer host line.
+- `dsh.bundle.patch`, `./client`, `./icon` and `./locale/*.json` are exported.
+  DSH refuses a package without `dsh.bundle.patch` (`not-bundle`). The plugin
+  manager and Settings page read `meta.title`, `meta.description` and
+  `icon.svg` from these exports without activating the plugin.
+- `files` covers the runtime: `index.js`, `client.js`, `lib/*` (including
+  `remote-helper.py` and `pick-file.ps1`), `cordis.patch.yml`,
+  `locale/{en,zh}.json`, `icon.svg`, `README.md` and `LICENSE`. Tests, assets
+  and this file are not in the npm package.
+
+## Verify an installation
+
+`plugin_manager install_bundle` (Plugins page, agent tool, or `dsh plugin add`)
+accepts an npm `name@range`, an absolute directory, a `.tgz` path or URL, and a
+Git URL. It runs `pnpm add` in the profile and then checks that one direct
+dependency changed, the package declares `dsh.bundle.patch`, its `engines.dsh`
+satisfies the host, and its patch parses as a loader overlay. The Plugins page
+rolls the profile back on failure. The CLI path shares the package-manager code
+but not that rollback; use a scratch profile for release checks.
+
+A publish is not verified by its success message alone:
+
+1. Confirm `npm view` shows the version and a downloadable `dist.tarball`, and
+   that `repository.url` points to `hosimiAKE/dsh-ssh-scper`.
+2. Build a fresh scratch profile (for a CLI check, point `DSH_HOME` at a
+   temporary directory and put DSH's bundled pnpm on `PATH`):
+   `dsh plugin --profile releasecheck add dsh-ssh-scper@0.5.0`.
+   The scratch profile must not already have an `allowBuilds` entry, and the
+   command must exit 0. The published install is an npm package, so pinning the
+   just-published version avoids pnpm's release-age delay for a fresh `latest`.
+3. `dsh --profile releasecheck --dump-config` must print the bundle row:
    ```yaml
    # == dsh-ssh-scper
    - id: dsh-ssh-scper
      name: dsh-ssh-scper
    ```
-4. Importing the installed copy (`import('<profile>/node_modules/dsh-ssh-scper/index.js')`)
-   exposes named `RemoteWorkspace`, `apply`, `inject`, `name`, with
-   `inject: ['tools', 'systemPrompt', 'workingDirectory']`.
+4. Import the installed copy
+   (`import('<profile>/node_modules/dsh-ssh-scper/index.js')`) and confirm
+   `RemoteWorkspace`, `apply`, `inject` and `name`, with
+   `inject: ['tools', 'systemPrompt', 'workingDirectory']`. Resolve
+   `ssh2/package.json` from the installed package and confirm its bundled
+   version.
+5. Existing profiles that installed an older `.tgz` or Git link should switch
+   to the npm package in the Plugins page/market; a linked checkout does not
+   exercise the published tarball.
 
-The Plugins page and the agent's `plugin_manager` `install_bundle` reach the same
-package-manager code, but they add the two extra behaviours this CLI path lacks:
-they roll the profile back on failure, and they record `ssh2` / `cpu-features` as
-`pendingBuilds` so the page can ask for the build approval instead of leaving it
-in YAML. Desktop's profile belongs to the running app, so install into it from
-the Plugins page or `install_bundle`, not from `dsh plugin --profile desktop`.
+Desktop's running profile belongs to the app. Install into it from the Plugins
+page or dshmarket, not with `dsh plugin --profile desktop`.
 
-## 1. Before publishing
+## dshmarket listing and npm mapping
 
-- The npm name `dsh-ssh-scper` is unclaimed (registry 404) and the package is
-  unscoped, so `npm publish` needs no `--access public`.
-- `engines.dsh` declares the supported host line (`^0.3.0-rc.2`, verified on
-  DSH 0.3.0-rc.2). DSH reads only
-  this field, or `@deepseek-ai/dsh-*` peer ranges when it is absent, at install
-  time and at every bundle selection; a host outside the range is refused. Bump
-  it when a release is verified on a new DSH line.
-- The package still declares `dsh.bundle.patch`, `./client`, `./icon` and
-  `./locale/*.json`. DSH refuses a package without `dsh.bundle.patch`
-  (`not-bundle`), and the plugin manager and Settings page read the title,
-  description and icon from the exported locale files and `icon.svg` without
-  activating the plugin.
-- `npm pack --dry-run` must list 16 files: `index.js`, `client.js`, `lib/*`
-  (including `remote-helper.py` and `pick-file.ps1`), `cordis.patch.yml`,
-  `locale/en.json`, `locale/zh.json`, `icon.svg`, `README.md`, `LICENSE`,
-  `package.json`. A file outside `files` is not part of a published install even
-  though a `link:` source install can still reach it.
+dshmarket's catalog is the curated
+[awesome-dsh-plugin](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin)
+repository, not the dshmarket repository. An entry is one YAML file under
+`data/plugins/`; this plugin's entry is
+`data/plugins/hosimiAKE__dsh-ssh-scper.yml`. It was added in PR
+[#19225](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin/pull/19225)
+and merged on 2026-11-29, with category `remote` and its icon at
+`assets/icon-180.png`. No second catalog PR is needed for the npm release, and
+the entry must not contain a hand-written `npm:` field.
 
-```sh
-npm pack --dry-run          # inspect the list before every release
-npm publish                 # needs npm credentials
+The catalog discovers the npm package automatically by reading the published
+package's `repository` field and matching it to the repository listed in the
+YAML. Once a catalog refresh includes the package, `plugins.json` fills in
+`npm`, `version` and download statistics; dshmarket's source chooser then
+prefers that repo-verified npm package over a release tarball or GitHub source.
+For future releases keep `repository.url` pointed at this repository, bump
+`version`, publish, and let the catalog rebuild pick up the version. Writing a
+custom registry JSON or format-1 Discover index is not part of this listing.
+
+For reference, the merged entry is:
+
+```yaml
+url: https://github.com/hosimiAKE/dsh-ssh-scper
+name: hosimiAKE/dsh-ssh-scper
+category: remote
+description:
+  en: Runs read, write, edit, grep, glob and bash on a remote host over a saved SSH connection, with an encrypted local vault, pinned host keys and a Sidebar preview of remote files.
+  zh: 把保存的 SSH 连接变成工作区：read、write、edit、grep、glob 与 bash 都在远端主机执行，凭据加密保存、主机密钥固定，并可在侧边栏预览远端文件。
+icon: https://raw.githubusercontent.com/hosimiAKE/dsh-ssh-scper/main/assets/icon-180.png
 ```
-
-## 2. What DSH does with the spec
-
-`plugin_manager install_bundle` (Plugins page, agent tool, or `dsh plugin add`)
-accepts an npm `name@range`, an absolute directory, a `.tgz` path or URL, and a
-Git URL. It runs `pnpm add` in the profile and then checks, in order:
-
-1. exactly one direct dependency changed (`ambiguous-install`);
-2. the package declares `dsh.bundle.patch` (`not-bundle`);
-3. the installed manifest satisfies `engines.dsh` (`incompatible-version`);
-4. every patch file parses as a loader overlay.
-
-In `install_bundle` any failure restores the profile's `package.json` and
-`pnpm-lock.yaml`; a rejected post-install check reinstalls the previous lockfile.
-This is why a partially installed plugin never stays half-selected. The
-`dsh plugin` CLI path shares the package-manager code but not that rollback: after
-a pnpm failure the dependency record stays, as the measured run above shows.
-
-### The build-approval step
-
-`ssh2` and its optional `cpu-features` declare install scripts, and pnpm 11 runs
-no dependency script until the profile allows it. The first install therefore
-fails with `ERR_PNPM_IGNORED_BUILDS`; DSH records both names in the profile's
-`pnpm-workspace.yaml` as `allowBuilds: {ssh2: "set this to true or false", ...}`
-and returns them as `pendingBuilds`. The second call with those names approved
-persists `allowBuilds: {ssh2: true, cpu-features: true}` and succeeds. The native
-crypto build is optional: when it fails (no matching compiler toolchain), ssh2
-falls back to pure JavaScript, which is how this plugin is tested.
-
-A `link:` source install does not go through this: pnpm installs nothing for the
-linked directory, and `ssh2` resolves from the checkout's own `node_modules`.
-
-## 3. The two marketplaces
-
-### dshmarket (installed in this profile)
-
-The market is the `dshmarket` bundle. Its catalog is the curated
-`awesome-dsh-plugin` list, fetched live from `awesome-dsh-plugin.com/plugins.json`
-(or a mirror); the install route accepts only sources present in that catalog.
-An entry is a PR to
-[awesome-dsh-plugin](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin),
-not to the market repository. The catalog's format-1 entry for this plugin would
-look like:
-
-```json
-{
-  "name": "dsh-ssh-scper",
-  "title": "hosimiAKE/dsh-ssh-scper",
-  "description": {
-    "en": "SSH remote workspace: the agent reads, edits, searches and runs commands on the remote host, and file links preview remote files.",
-    "zh": "SSH 远程工作区：会话在远端读取、编辑、搜索文件并执行命令，点击文件路径直接预览远端文件。"
-  },
-  "homepage": "https://github.com/hosimiAKE/dsh-ssh-scper#readme",
-  "repository": { "url": "https://github.com/hosimiAKE/dsh-ssh-scper" },
-  "metadata": { "category": "remote" },
-  "versions": [
-    { "version": "0.5.0", "source": { "type": "npm" }, "engines": { "dsh": "^0.3.0-rc.2" } }
-  ]
-}
-```
-
-The catalog maintainers own the final shape (category ids, `publishTimestamp`,
-labels); the fields above are the ones the market reads. Installs prefer the npm
-package, then a GitHub Release tarball, then the repository source, so publishing
-to npm first is what keeps the market install quick and git-free. Update checks
-compare npm versions, or the pinned commit for Git-sourced entries.
-
-### DSH Discover (experimental plugin-market bundle)
-
-`@deepseek-ai/dsh-experimental-plugin-market-bundle` adds a **Discover** tab
-backed by self-hosted indexes. It ships with no index URL and no central
-submission: the user adds an index under **Plugins → Discover → Index sources**.
-An index is one JSON document in the format-1 shape:
-
-```json
-{
-  "format": 1,
-  "title": "hosimiAKE plugins",
-  "plugins": [
-    {
-      "name": "dsh-ssh-scper",
-      "description": { "en": "SSH remote workspace for DeepSeek Harness." },
-      "icon": "https://raw.githubusercontent.com/hosimiAKE/dsh-ssh-scper/main/icon.svg",
-      "repository": { "url": "https://github.com/hosimiAKE/dsh-ssh-scper" },
-      "versions": [
-        {
-          "version": "0.5.0",
-          "publishTimestamp": 1795000000,
-          "source": { "type": "npm" },
-          "engines": { "dsh": "^0.3.0-rc.2" }
-        }
-      ]
-    }
-  ]
-}
-```
-
-Constraints worth knowing before hosting one:
-
-- `publishTimestamp` is Unix **seconds**, and versions are sorted by semver
-  descending by the reader, so entries may be listed in any order.
-- The install target is derived, never authored: npm versions install as
-  `name@version`, Git versions as `git+<https url>#<40-hex commit>` with an
-  optional `path:` fragment.
-- A Git version needs a canonical https URL and a lowercase full commit SHA.
-- Icons are either an https URL (or an index-origin URL) or a `data:` URL of at
-  most 32 KiB decoded, restricted to SVG, PNG, JPEG and WebP.
-- Fetching rejects redirects and has a 15-second deadline; failing / offline
-  indexes are reported per URL, with no stale fallback.
-- The detail pane reads the package's locale `meta.detail` document, then its
-  `README.md`, then the repository README; the document is capped at 1 MiB and
-  relative images at 5 MiB.
-- Discover installs the exact version but leaves it disabled: the dialog's done
-  screen offers the enable action, and the saved dependency is pnpm's default
-  range, not `--save-exact`.
-
-An index can live anywhere public that the Host process can reach (a raw
-GitHub file, jsDelivr, a static site); the Host fetch sends no CORS requirement.
-
-## 4. Release checklist
-
-1. `npm pack --dry-run` — 16 files, sizes sane.
-2. `node --check index.js` and `node --check client.js`.
-3. Install the packed `.tgz` in a scratch profile:
-   `dsh plugin --profile <scratch> add <abs path>.tgz` fails once with ignored
-   builds, approve `ssh2` + `cpu-features` in that profile's
-   `pnpm-workspace.yaml`, rerun; then add the bundle to
-   `dsh.profile.bundles` and `dsh --profile <scratch> --dump-config` must show
-   the `dsh-ssh-scper` row.
-4. Import the installed copy (`import('<profile>/node_modules/dsh-ssh-scper/index.js')`)
-   and confirm `apply`, `name`, `inject`.
-5. Publish, then submit the catalog PR / host the Discover index.
-6. After a DSH β/rc upgrade: reinstall from npm, restart, and widen
-   `engines.dsh` only after the plugin is verified on that line.

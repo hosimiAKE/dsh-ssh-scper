@@ -27,29 +27,23 @@ does not claim compatibility with the DSH 0.2.x line.
 
 Install the package; a checkout is only needed to develop it.
 
-1. In DeepSeek Harness open **Settings → Plugins → Add plugin** (or use
-   `plugin_manager install_bundle`) and name `dsh-ssh-scper` (from npm, once
-   published), its `name@version`, or the absolute path of a packed `.tgz`
-   built with `npm pack`.
-2. The first run of a **package** install (npm name or `.tgz`) stops with
-   `ERR_PNPM_IGNORED_BUILDS` naming `ssh2` and `cpu-features`. pnpm 11 blocks
-   dependency build scripts until the profile allows them, and DSH treats that
-   run as a failed install: it restores the profile's `package.json` and
-   `pnpm-lock.yaml` and reports both names as pending builds. Approve them and
-   retry once; the second run succeeds. dshmarket offers the same step as
-   **Allow build scripts and retry**.
+1. In dshmarket search for `dsh-ssh-scper` (the card for **SSH remote
+   workspace**) and choose **Install**. The catalog entry points at this
+   repository, and the catalog links its npm package automatically.
+2. Alternatively, in DeepSeek Harness open **Settings → Plugins → Add plugin**
+   (or use `plugin_manager install_bundle`) and enter `dsh-ssh-scper`, its
+   `name@version`, or the absolute path of a packed `.tgz` built with
+   `npm pack`.
 3. Let the plugin manager recompose (or restart DeepSeek Harness when it asks),
    then refresh the Web page.
 4. Open **Settings → SSH / SCP-er**.
 
-### Why the build approval
-
-`ssh2` builds an optional native crypto accelerator, and `cpu-features` is its
-optional dependency; neither is required. When the approval is granted on a
-machine without a matching compiler toolchain, both scripts log a failure and
-`ssh2` runs in pure JavaScript — which is how the checks below were run.
-Approval is a profile-level permission (`allowBuilds` in the profile's
-`pnpm-workspace.yaml`), not a plugin setting, so it is asked once per profile.
+The npm tarball bundles `ssh2` and its runtime dependencies, so installing a
+published release neither fetches them nor runs dependency build scripts. This
+avoids the pnpm `ERR_PNPM_IGNORED_BUILDS` / `allowBuilds` approval step (and
+npm 12's install-script default). The optional native crypto accelerator is
+not built; `ssh2` uses its pure-JavaScript implementation, which is how the
+checks below were run.
 
 ### Source install (development)
 
