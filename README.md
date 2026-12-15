@@ -15,6 +15,14 @@ shipped preview tab; for a Session in a remote workspace the plugin reads the
 file over SSH instead of from the empty local placeholder, so the click no
 longer ends in "file not found".
 
+## Compatibility
+
+This release (`0.5.0`) targets DeepSeek Harness `0.3.0-rc.2` and declares
+`engines.dsh: ^0.3.0-rc.2` — the 0.3 release line, including `0.3.0` final and
+later 0.3 patches. The plugin relies on that release's WebServer
+admission/owner-Peer contract and on the current slot shadowing semantics. It
+does not claim compatibility with the DSH 0.2.x line.
+
 ## Install
 
 Install the package; a checkout is only needed to develop it.
@@ -108,6 +116,15 @@ The same remote-workspace form is also available from **Settings → SSH 远程 
 远程工作区**, which creates the workspace and opens it directly — a fallback if
 another plugin or theme module wins the directory-flow slot.
 
+DSH ships its own adaptive directory picker in the same three
+`*.directoryFlow` slots. Those are `single` slots: the lowest-priority live
+registration renders, and a second registration at the same priority throws and
+fails the whole client half — the page then reports that the plugin's sync did
+not finish while the server-side enablement stays unchanged. This plugin
+registers the flow at priority **-1** to shadow the shipped picker at 0; a
+plugin claiming an even lower priority takes the slot, and the Settings form
+above remains the way to create a remote workspace then.
+
 ### What is local and what is remote
 
 - Local: the DSH Workspace row and its placeholder directory, session logs,
@@ -148,9 +165,9 @@ lines** control, images above 8 MiB are refused whole, and binary or
 invalid-UTF-8 files say why they cannot be shown. Nothing read for a preview is
 written to the local disk.
 
-The Host route behind it is `POST /api/dsh-ssh-scper/preview/read`; it is
-authenticated by the same Host connection gate and trust fence as the other
-plugin routes and never returns a credential.
+The Host route behind it is `POST /api/dsh-ssh-scper/preview/read`; it passes
+the same web-server admission and owner check as the other plugin routes and
+never returns a credential.
 
 ## Security model
 
@@ -163,11 +180,12 @@ plugin routes and never returns a credential.
   collected and refused before authentication; a changed key is a hard abort.
 - Credentials never reach the Web client, the model, or logs. The plugin opens
   no network listener: the Web routes are served by the existing DSH loopback
-  server. Every plugin route first passes the Host `connection` gate — the same
-  Host/Origin trust fence and signed browser-session cookie the Host `/api`
-  bridge uses — so a loopback request without a valid DSH browser session is
-  refused (401/403) even though it arrives on 127.0.0.1. A same-origin loopback
-  check remains as defense in depth.
+  server. The route is admitted by that server before the plugin handler runs
+  (`auth: 'required'`, the default since 0.2.2-rc.2), so a loopback request
+  without a valid DSH browser session is refused by the authentication provider
+  (401/503) even though it arrives on 127.0.0.1. The handler then requires the
+  owner Peer, so a viewer in the same page cannot save or test connections, and
+  keeps a same-origin loopback check as defense in depth.
 - `remote_upload` / `remote_download` keep their local side inside the session's
   local DSH workspace directory. Paths are canonicalized with `realpath`; `..`
   escapes, absolute paths outside the workspace, symlinked sources/targets and
@@ -226,16 +244,17 @@ back to SFTP and shell utilities; file reads and writes always use SFTP.
 
 ## Verification performed
 
-- `test/integration.mjs` — 26 checks against a local paramiko SSH/SFTP server:
+- `test/integration.mjs` — 28 checks against a local paramiko SSH/SFTP server:
   DPAPI vault round-trip, unknown host key refused with a fingerprint, pinned
-  connect, exec stdout/stderr/exit codes, SFTP read/write/list, helper glob/grep,
-  every tool's exact result envelope, timeout marker, read-only tool set, key
-  auth, SSH-SCP-er vault import, vault reload, remote-Workspace placeholder +
-  DSH workspace + session-cwd binding, the Local-tab directory listing, the
-  transfer boundary (a workspace file uploads; a path outside the local
-  workspace is refused for both upload and download), and remote preview reads
-  (UTF-8 text with line count, an absolute path inside the root, an inline PNG,
-  a binary file, refusal outside the root, and a local Session refused).
+  connect, dead-transport rebuild, exec stdout/stderr/exit codes, SFTP
+  read/write/list, helper glob/grep, every tool's exact result envelope, timeout
+  marker, read-only tool set, key auth, SSH-SCP-er vault import, vault reload,
+  remote-Workspace placeholder + DSH workspace + session-cwd binding, the
+  Local-tab directory listing, the transfer boundary (a workspace file uploads;
+  a path outside the local workspace is refused for both upload and download),
+  and remote preview reads (UTF-8 text with line count, an absolute path inside
+  the root, an inline PNG, a binary file, refusal outside the root, and a local
+  Session refused).
 - `test/preview-routing.mjs` — the browser bundle's tab-type claim, driven against
   the real client factory with a fake loader, Session catalog and plugin routes:
   a bound remote-workspace Session and a legacy global-channel Session are
@@ -254,13 +273,15 @@ back to SFTP and shell utilities; file reads and writes always use SFTP.
   registers the Settings page, all three workspace-flow holes and the remote
   preview type/body, renders the Settings page and the preview's loading state,
   and renders the Local/Remote new-workspace dialog (including the Explorer
-  action and the theme-aware button label).
+  action and the theme-aware button label). It models the slot core's
+  single-slot rule — the shipped picker starts at priority 0 in each hole — so
+  registering the flow at priority 0 fails the test instead of the live page.
 - `test/routes.mjs` — mounts the real `apply()` on the shipped web-server route
   contract and speaks HTTP to it: prefix registration, `state`, `fs/list`,
   `connection/save` (secrets stay out of the response), `fs/pick-file`,
   `preview/sessions`, `preview/read` refusing a non-remote Session, JSON 404
-  for unknown actions, the Host connection gate refusing an unauthenticated
-  request (401) and passing a trust-fence refusal through (403), and the
+  for unknown actions, the route's required admission refusing an unauthenticated
+  request before the handler (503), the owner-only Peer gate (403), and the
   cross-origin fence.
   This is the regression test for the "HTTP 404" every plugin request used to
   receive when the prefix path carried a trailing slash.
@@ -271,9 +292,17 @@ back to SFTP and shell utilities; file reads and writes always use SFTP.
   not SSH.
 - Manual end-to-end check in a live DSH session: `bash`/`read`/`grep`/`glob`
   executed inside the SSH workspace root, not the local session directory.
-- The Settings page, the new-workspace dialog, the remote preview pane and slot
-  precedence have not been visually verified in a browser; check them after
-  installation. If another plugin wins a directory-flow slot, use
+- In the live DSH `0.3.0-rc.2` Web GUI with this checkout linked as the profile
+  bundle, the client half was checked through the accessibility tree: all three
+  `*.directoryFlow` slots report `dsh-ssh-scper` at priority -1 as the active
+  occupant with the shipped picker shadowed at 0, and `settings.section` plus
+  `sidebar.right.pane.tab` carry this plugin's entries. **Settings → SSH 远程**
+  rendered live state from the Host route; its **创建远程工作区** dialog showed
+  the saved connections, and the sidebar **添加工作区** action opened the
+  Local/Remote flow whose Local tab listed the host directory through the
+  plugin route. Both dialogs were cancelled without changing data. The remote
+  preview pane and pixel-level layout were not visually inspected; check them
+  after installation. If another plugin wins a directory-flow slot, use
   **Settings → SSH 远程 → 远程工作区** to create and open a remote workspace.
 
 ### Reproduce the checks
@@ -286,7 +315,7 @@ key, client key and fingerprint on first run:
 ```sh
 npm install                                 # ssh2, for both suites
 python test-ssh-server/server.py            # listens on 127.0.0.1:2222
-node --test test/integration.mjs            # 26 checks
+node --test test/integration.mjs            # 28 checks
 node test-ssh-server/verify.js              # 9 steps at the ssh2 layer
 ```
 

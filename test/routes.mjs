@@ -5,7 +5,10 @@
  * WITHOUT a trailing slash. Registering "/api/dsh-ssh-scper/" made every
  * request fall through to the SPA fallback — the "HTTP 404" the new-workspace
  * dialog showed for local paths, remote probes and saves. This test mounts the
- * real apply() against a fake webServer and speaks HTTP to its handler.
+ * real apply() against a fake webServer and speaks HTTP to its handler. The fake
+ * resolves the route's `auth` rule before calling the handler, mirroring DSH
+ * 0.3.0-rc.2, where Connection's `requestRejection` no longer exists and the
+ * web server hands the admitted Peer to the handler.
  *
  * Run: node test/routes.mjs
  */
@@ -21,33 +24,29 @@ const home = await mkdtemp(join(tmpdir(), 'dsh-scper-routes-'))
 process.env.DSH_HOME = home
 process.env.DSH_SCPER_PICK_DRYRUN = '1'
 
-/** @type {Array<{kind:string,path:string,handler:Function}>} */
+/** @type {Array<{kind:string,path:string,auth?:string,handler:Function}>} */
 const routes = []
-/** Simulated Host connection gate: undefined = authenticated, 401/403 = refused. */
-let gateRejection
+/** Services the plugin asked for; the removed `connection` gate must not be among them. */
+const injectedDeps = []
+/** The admitted Peer the fake web server hands to the handler; undefined = unauthenticated. */
+let sessionPeer = { principal: { kind: 'owner' } }
 
 const ctx = {
   get(name) {
     if (name === 'webServer') return ctx.webServer
-    if (name === 'connection') return ctx.connection
     return undefined
   },
   on() {
     return () => {}
   },
   inject(deps, callback) {
-    if (Array.isArray(deps) && deps.includes('webServer') && deps.includes('connection')) return callback(ctx)
+    if (Array.isArray(deps)) injectedDeps.push(...deps)
+    if (Array.isArray(deps) && deps.includes('webServer')) return callback(ctx)
     return () => {}
   },
   effect(factory) {
     const dispose = factory()
     return typeof dispose === 'function' ? dispose : () => {}
-  },
-  connection: {
-    /** Mirrors HostConnectionService.requestRejection: number or undefined. */
-    requestRejection() {
-      return gateRejection
-    },
   },
   webServer: {
     register(route) {
@@ -61,10 +60,29 @@ const ctx = {
 
 apply(ctx)
 
+/**
+ * Mirror the web server's admission step for one registered route: a route's
+ * `auth` rule (default `required`) is resolved before the handler runs, and an
+ * unauthenticated `required` request never reaches it.
+ */
+function admit(route) {
+  const policy = typeof route.auth === 'function' ? route.auth() : route.auth ?? 'required'
+  if (policy === 'deny') return { status: 403, text: 'forbidden' }
+  if (policy === 'anonymous') return { peer: undefined }
+  if (sessionPeer === undefined) return { status: 503, text: 'authentication unavailable' }
+  return { peer: sessionPeer }
+}
+
 const server = createServer((incoming, outgoing) => {
   const pathname = new URL(incoming.url ?? '/', 'http://127.0.0.1').pathname
   if (pathname === PREFIX || pathname.startsWith(`${PREFIX}/`)) {
-    void routes[0].handler(incoming, outgoing)
+    const admission = admit(routes[0])
+    if (admission.status !== undefined) {
+      outgoing.writeHead(admission.status, { 'cache-control': 'no-store' })
+      outgoing.end(admission.text)
+      return
+    }
+    void routes[0].handler(incoming, outgoing, admission.peer)
     return
   }
   outgoing.writeHead(404, { 'content-type': 'application/json' })
@@ -114,9 +132,11 @@ async function check(label, fn) {
   }
 }
 
-await check('route is registered without a trailing slash', () => {
+await check('route is registered without a trailing slash and requires admission', () => {
   assert.equal(routes.length, 1)
   assert.equal(routes[0].path, PREFIX)
+  assert.equal(routes[0].auth, 'required')
+  assert.equal(injectedDeps.includes('connection'), false)
 })
 
 await check('GET state answers 200 JSON through the plugin route', async () => {
@@ -198,26 +218,29 @@ await check('a cross-origin caller is refused', async () => {
   assert.equal(response.status, 403)
 })
 
-await check('an unauthenticated caller is refused by the Host connection gate', async () => {
-  gateRejection = 401
+await check('an unauthenticated caller is refused before the handler runs', async () => {
+  sessionPeer = undefined
   try {
-    const response = await callRoute(`${PREFIX}/state`)
-    assert.equal(response.status, 401, response.text)
-    assert.match(response.json.error, /authentication required/)
+    const read = await callRoute(`${PREFIX}/state`)
+    assert.equal(read.status, 503, read.text)
+    assert.equal(read.text, 'authentication unavailable')
     const write = await callRoute(`${PREFIX}/connection/save`, { method: 'POST', body: { host: 'evil.example' } })
-    assert.equal(write.status, 401, write.text)
+    assert.equal(write.status, 503, write.text)
   } finally {
-    gateRejection = undefined
+    sessionPeer = { principal: { kind: 'owner' } }
   }
 })
 
-await check('the Host trust fence refusal is passed through unchanged', async () => {
-  gateRejection = 403
+await check('a non-owner Peer is refused by the owner gate', async () => {
+  sessionPeer = { principal: { kind: 'viewer' } }
   try {
-    const response = await callRoute(`${PREFIX}/fs/list`, { method: 'POST', body: { path: home } })
-    assert.equal(response.status, 403, response.text)
+    const read = await callRoute(`${PREFIX}/state`)
+    assert.equal(read.status, 403, read.text)
+    assert.equal(read.json.error, 'forbidden')
+    const write = await callRoute(`${PREFIX}/connection/save`, { method: 'POST', body: { host: 'evil.example' } })
+    assert.equal(write.status, 403, write.text)
   } finally {
-    gateRejection = undefined
+    sessionPeer = { principal: { kind: 'owner' } }
   }
 })
 

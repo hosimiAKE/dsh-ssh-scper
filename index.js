@@ -1198,31 +1198,22 @@ export function apply(ctx) {
   }, 'dsh-ssh-scper: dispose')
 
   // Optional Web surface: absent in headless compositions, where tools still work.
-  // `connection` is the Host browser-session service; requiring it means these
-  // routes only exist where they can be authenticated with the same Host/Origin
-  // fence and signed cookie the Host's own /api bridge uses.
-  ctx.inject(['webServer', 'connection'], (webCtx) => {
-    const connection = webCtx.get('connection')
+  // The web server admits a registered route before this handler runs: routes
+  // default to `auth: 'required'`, and the admitted Peer arrives as the third
+  // argument. Connection's `requestRejection` was removed in DSH 0.2.2-rc.2 with
+  // the Token-provider migration, so admission failures now answer 401/403/503 in
+  // the web server itself instead of inside the plugin.
+  ctx.inject(['webServer'], (webCtx) => {
     webCtx.effect(() => webCtx.webServer.register({
       kind: 'prefix',
       path: ROUTE_PREFIX,
-      handler: async (request, response) => {
-        // Authenticate exactly like the Host's own API: trust fence plus the
-        // browser session cookie. Without this, a loopback route registered on
-        // the Host web server would be reachable by any local process (and any
-        // other local Windows user) without the DSH login token.
-        const rejection = typeof connection?.requestRejection === 'function'
-          ? connection.requestRejection(request)
-          : 503
-        if (typeof rejection === 'number') {
-          sendJson(response, rejection, {
-            error: rejection === 401
-              ? 'dsh web authentication required; reopen the URL printed by dsh web.'
-              : rejection === 403 ? 'forbidden' : 'plugin route authentication unavailable',
-          })
-          return
-        }
-        if (!trustedRequest(request)) {
+      auth: 'required',
+      handler: async (request, response, peer) => {
+        // Admission already required a live Peer. These routes administer SSH
+        // credentials, so they also require the owner principal: a viewer Peer
+        // must not reach them. The loopback/same-origin fence stays as defense in
+        // depth for the local Host.
+        if (peer?.principal?.kind !== 'owner' || !trustedRequest(request)) {
           sendJson(response, 403, { error: 'forbidden' })
           return
         }

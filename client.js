@@ -2180,17 +2180,18 @@ window.__ModuleLoader__.load({
           return ctx.uiWorkspace.pickDirectory()
         },
       })
-      const flowHoles = [
-        'conversation.hero.workspace.directoryFlow',
-        'sidebar.workspaces.directoryFlow',
-        'workspace.picker.directoryFlow',
-      ]
-      const flowDisposers = new Map()
-      const registerFlow = (hole) => {
-        const dispose = ctx.slots.register({ name: hole, inject: flowInjected }, WorkspaceFlow)
-        flowDisposers.set(hole, dispose)
-        return dispose
-      }
+      // A single slot renders its lowest-priority live occupant and throws on a
+      // second registration at that same priority. The shipped adaptive
+      // directory picker (@deepseek-ai/dsh-host-directory-picker-auto) occupies
+      // all three holes at the default priority 0, so the Local/Remote choice
+      // claims a lower rank; registering at 0 fails the whole client half
+      // instead of merely losing the flow.
+      const FLOW_PRIORITY = -1
+      const registerFlow = (hole) => ctx.slots.register({
+        name: hole,
+        priority: FLOW_PRIORITY,
+        inject: flowInjected,
+      }, WorkspaceFlow)
       ctx.slots.inject('conversation.hero.workspace.directoryFlow', () =>
         ctx.slots.inject('sidebar.workspaces.directoryFlow', () =>
           ctx.slots.inject('workspace.picker.directoryFlow', function* () {
@@ -2198,26 +2199,6 @@ window.__ModuleLoader__.load({
             yield registerFlow('sidebar.workspaces.directoryFlow')
             yield registerFlow('workspace.picker.directoryFlow')
           })))
-      // A single slot renders one occupant and the later registration shadows an
-      // earlier one. The shipped native picker may register in the same startup
-      // batch, so re-claim each hole once after activation: this makes the
-      // Local/Remote choice the visible new-workspace flow deterministically.
-      ctx.effect(() => {
-        const timer = setTimeout(() => {
-          for (const hole of flowHoles) {
-            try {
-              if (ctx.slots.entries(hole).length > 1) {
-                const previous = flowDisposers.get(hole)
-                if (typeof previous === 'function') previous()
-                registerFlow(hole)
-              }
-            } catch {
-              // A missing declaration is handled by slots.inject; never throw here.
-            }
-          }
-        }, 120)
-        return () => clearTimeout(timer)
-      }, 'dsh-ssh-scper: claim workspace flow')
       ctx.slots.inject('settings.section', () => ctx.slots.register({
         name: 'settings.section',
         id: 'ssh-scper',

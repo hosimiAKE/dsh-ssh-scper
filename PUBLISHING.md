@@ -1,7 +1,8 @@
 # Publishing and marketplace listing
 
-Facts below are read from the DSH 0.2.2-rc.5 installation and its dshmarket
-1.73.8 package; re-check them after a DSH upgrade.
+The DSH-specific facts below were first measured on the DSH 0.2.2-rc.5
+installation and its dshmarket 1.73.8 package. The current plugin manifest
+targets DSH 0.3.0-rc.2; re-check these facts after a DSH upgrade.
 
 ## Quick path (verified on this machine, DSH 0.2.2-rc.5)
 
@@ -57,7 +58,8 @@ the Plugins page or `install_bundle`, not from `dsh plugin --profile desktop`.
 
 - The npm name `dsh-ssh-scper` is unclaimed (registry 404) and the package is
   unscoped, so `npm publish` needs no `--access public`.
-- `engines.dsh` declares the supported host line (`^0.2.2-rc.5`). DSH reads only
+- `engines.dsh` declares the supported host line (`^0.3.0-rc.2`, verified on
+  DSH 0.3.0-rc.2). DSH reads only
   this field, or `@deepseek-ai/dsh-*` peer ranges when it is absent, at install
   time and at every bundle selection; a host outside the range is refused. Bump
   it when a release is verified on a new DSH line.
@@ -132,7 +134,7 @@ look like:
   "repository": { "url": "https://github.com/hosimiAKE/dsh-ssh-scper" },
   "metadata": { "category": "remote" },
   "versions": [
-    { "version": "0.4.0", "source": { "type": "npm" }, "engines": { "dsh": "^0.2.2-rc.5" } }
+    { "version": "0.5.0", "source": { "type": "npm" }, "engines": { "dsh": "^0.3.0-rc.2" } }
   ]
 }
 ```
@@ -162,10 +164,10 @@ An index is one JSON document in the format-1 shape:
       "repository": { "url": "https://github.com/hosimiAKE/dsh-ssh-scper" },
       "versions": [
         {
-          "version": "0.4.0",
+          "version": "0.5.0",
           "publishTimestamp": 1795000000,
           "source": { "type": "npm" },
-          "engines": { "dsh": "^0.2.2-rc.5" }
+          "engines": { "dsh": "^0.3.0-rc.2" }
         }
       ]
     }

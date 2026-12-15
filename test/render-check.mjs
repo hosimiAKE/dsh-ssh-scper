@@ -77,6 +77,37 @@ check('factory evaluates and returns a plugin with apply()', () => {
 
 const registered = new Map()
 const previewTypes = []
+// The three new-workspace holes are `single` slots. The shipped adaptive
+// directory picker (@deepseek-ai/dsh-host-directory-picker-auto) occupies each
+// of them at the default priority 0, and the real slot core
+// (@deepseek-ai/dsh-client-ui-slots) throws on a second registration at the
+// same priority — a throw here fails the whole client half, not one surface.
+// This fake reproduces that rule so a regression is visible without a browser.
+const FLOW_HOLES = [
+  'conversation.hero.workspace.directoryFlow',
+  'sidebar.workspaces.directoryFlow',
+  'workspace.picker.directoryFlow',
+]
+const occupants = new Map(FLOW_HOLES.map((hole) => [hole, [{ priority: 0, registrant: 'shipped picker' }]]))
+function occupy(options) {
+  let list = occupants.get(options.name)
+  if (list === undefined) {
+    list = []
+    occupants.set(options.name, list)
+  }
+  const priority = options.priority ?? 0
+  const clash = list.find((occupant) => occupant.priority === priority)
+  if (clash !== undefined) {
+    throw new Error(`single slot "${options.name}" already has a registration at priority ${priority} (registered by ${clash.registrant}) — register at a different priority to shadow it (lowest renders)`)
+  }
+  const occupant = { priority, registrant: 'dsh-ssh-scper' }
+  list.push(occupant)
+  list.sort((a, b) => a.priority - b.priority)
+  return () => {
+    const at = list.indexOf(occupant)
+    if (at !== -1) list.splice(at, 1)
+  }
+}
 check('apply registers the settings page, the three workspace-flow holes, and the remote preview type', () => {
   const sessions = {
     list: {
@@ -110,8 +141,9 @@ check('apply registers the settings page, the three workspace-flow holes, and th
         }
       },
       register(options, component) {
+        const dispose = occupy(options)
         registered.set(options.name, { options, component })
-        return () => {}
+        return dispose
       },
       entries: () => [],
     },
@@ -131,8 +163,18 @@ check('apply registers the settings page, the three workspace-flow holes, and th
     },
   }
   plugin.apply(ctx)
-  for (const name of ['settings.section', 'conversation.hero.workspace.directoryFlow', 'sidebar.workspaces.directoryFlow', 'workspace.picker.directoryFlow', 'sidebar.right.pane.tab']) {
+  for (const name of ['settings.section', 'sidebar.right.pane.tab']) {
     if (!registered.has(name)) throw new Error(`missing registration for ${name}`)
+  }
+  for (const hole of FLOW_HOLES) {
+    const entry = registered.get(hole)
+    if (entry === undefined) throw new Error(`missing registration for ${hole}`)
+    if (typeof entry.options.priority !== 'number' || entry.options.priority >= 0) {
+      throw new Error(`${hole} must register below the shipped priority 0, got ${entry.options.priority}`)
+    }
+    const list = occupants.get(hole)
+    if (list.length !== 2) throw new Error(`${hole} should hold the shipped occupant plus ours, got ${list.length}`)
+    if (list[0].registrant !== 'dsh-ssh-scper') throw new Error(`${hole} leaves the shipped picker rendering`)
   }
   if (previewTypes.length !== 1) throw new Error(`expected one remote preview type, got ${previewTypes.length}`)
   const [definition] = previewTypes
