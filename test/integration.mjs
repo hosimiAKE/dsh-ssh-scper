@@ -86,19 +86,21 @@ await check('vault: pin fingerprint', async () => {
   assert.equal(record.fingerprint.value, EXPECTED_FINGERPRINT)
 })
 
-await check('ssh: connect with pinned key + sftp + helper', async () => {
+await check('ssh: connect with pinned key + sftp + native platform detection', async () => {
   const profile = await vault.get(profileId)
   connection = new RemoteConnection(profile, { localWorkspaceRoot: process.cwd() })
   await connection.connect()
   assert.equal(connection.fingerprint, EXPECTED_FINGERPRINT)
   assert.ok(connection.remoteRoot && connection.remoteRoot.length > 1, `remoteRoot=${JSON.stringify(connection.remoteRoot)}`)
   assert.equal(connection.remoteRoot.endsWith('/'), false)
-  assert.ok(connection.helper !== null, `helper should start: ${connection.lastHelperError ?? ''}`)
-  assert.equal(connection.helperInfo.version, 3)
+  assert.ok(['posix', 'windows'].includes(connection.platform), `platform=${connection.platform}`)
+  assert.ok(connection.bashAvailable || connection.pwshCommand !== null, 'at least one native shell must be detected')
 })
 
 await check('ssh: exec stdout/stderr/exit code', async () => {
-  const ok = await connection.exec('printf "hello\\n"; printf "warn\\n" >&2; exit 3')
+  const ok = connection.bashAvailable
+    ? await connection.exec('printf "hello\\n"; printf "warn\\n" >&2; exit 3')
+    : await connection.exec("Write-Output 'hello'; [Console]::Error.WriteLine('warn'); exit 3", { dialect: 'pwsh' })
   assert.equal(ok.code, 3)
   assert.match(ok.stdout, /hello/)
   assert.match(ok.stderr, /warn/)
@@ -107,7 +109,7 @@ await check('ssh: exec stdout/stderr/exit code', async () => {
 await check('ssh: a dead transport is detected and connect() rebuilds it', async () => {
   const profile = await vault.get(profileId)
   const probe = new RemoteConnection(profile, { localWorkspaceRoot: process.cwd() })
-  await probe.connect({ prepareHelper: false })
+  await probe.connect()
   assert.equal(probe.isAlive(), true)
   // Simulate the transport loss that follows an idle NAT/sshd timeout or the
   // machine sleeping: ssh2 keeps the client object, but every call throws
@@ -116,7 +118,7 @@ await check('ssh: a dead transport is detected and connect() rebuilds it', async
   await new Promise((resolve) => setTimeout(resolve, 200))
   assert.equal(probe.isAlive(), false)
   const started = Date.now()
-  await probe.connect({ prepareHelper: false })
+  await probe.connect()
   assert.equal(probe.isAlive(), true)
   const result = await probe.exec('echo reconnected')
   assert.equal(result.stdout.trim(), 'reconnected')
@@ -138,23 +140,24 @@ await check('sftp: write/read/list/stat', async () => {
   assert.ok(entries.some((entry) => entry.name === 'dsh-test.txt'))
 })
 
-await check('helper: glob finds files modification-ordered', async () => {
+await check('native SFTP search: glob finds files modification-ordered', async () => {
   await writeLocal('src/deep/one.js', 'export const one = 1\n')
   await writeLocal('src/two.ts', 'export const two = 2\n')
   const files = await connection.globFiles({ path: connection.remoteRoot, pattern: '**/*.js', hidden: true, maxResults: 50 })
   assert.ok(files.some((entry) => entry.path.endsWith('one.js')), JSON.stringify(files))
 })
 
-await check('helper: grep returns line matches', async () => {
+await check('native SFTP search: grep returns line matches', async () => {
   const result = await connection.grep({ pattern: 'export const two', path: connection.remoteRoot, maxMatches: 100 })
   assert.ok((result.matches || []).some((match) => /two\.ts$/.test(match.path)), JSON.stringify(result))
 })
 
-function tool(name) {
+function tool(name, extra = {}) {
   const tools = createRemoteTools({
     connection: () => (connection && !connection.closed ? connection : null),
     readOnly: () => false,
     getAgentCwd: async () => localWorkspace,
+    ...extra,
   })
   const found = tools.find((definition) => definition.name === name)
   assert.ok(found, `tool ${name} missing`)
@@ -165,7 +168,7 @@ const exec = { signal: new AbortController().signal }
 
 await check('tool read: line envelope + windows', async () => {
   const result = await tool('read').execute({ file_path: 'dsh-test.txt', offset: 1, limit: 10 }, exec)
-  assert.equal(result.path, `${connection.remoteRoot}/dsh-test.txt`)
+  assert.equal(result.path, connection.resolvePath('dsh-test.txt'))
   assert.deepEqual(result.lines, [{ number: 1, text: 'alpha' }, { number: 2, text: 'beta' }])
   const content = tool('read').output.render({}, result)[0].text
   assert.match(content, /^<path>.*<\/path>\n<type>file<\/type>\n<content>\n1: alpha/)
@@ -179,6 +182,64 @@ await check('tool write/edit: envelope + literal edit', async () => {
   const read = await tool('read').execute({ file_path: 'new.txt' }, exec)
   assert.equal(read.lines[0].text.trim(), 'hi world')
   assert.equal(tool('edit').output.render({ replace_all: false }, edited)[0].text, `The file ${edited.path} has been updated successfully.`)
+})
+
+await check('tool apply_patch: add/update/move/delete in one native patch', async () => {
+  for (const leftover of ['patch-a.txt', 'patch-delete.txt', 'patch-new.txt', 'patch-moved.txt']) {
+    await connection.unlink(connection.resolvePath(leftover)).catch(() => {})
+  }
+  await tool('write').execute({ file_path: 'patch-a.txt', content: 'one\ntwo\nthree\n' }, exec)
+  await tool('write').execute({ file_path: 'patch-delete.txt', content: 'bye\n' }, exec)
+  const patchTool = tool('apply_patch')
+  const result = await patchTool.execute({
+    input: [
+      '*** Begin Patch',
+      '*** Update File: patch-a.txt',
+      '@@',
+      ' one',
+      '-two',
+      '+TWO',
+      ' three',
+      '*** Add File: patch-new.txt',
+      '+new',
+      '*** Update File: patch-delete.txt',
+      '*** Move to: patch-moved.txt',
+      '@@',
+      '-bye',
+      '+moved',
+      '*** End Patch',
+    ].join('\n'),
+  }, exec)
+  assert.equal(result.phase, 'commit')
+  assert.deepEqual(result.operations.map((operation) => operation.status), ['completed', 'completed', 'completed'])
+  assert.match(patchTool.output.render({}, result)[0].text, /^Success\. Updated the following files:/)
+  assert.equal((await tool('read').execute({ file_path: 'patch-a.txt' }, exec)).lines[1].text, 'TWO')
+  assert.equal((await tool('read').execute({ file_path: 'patch-new.txt' }, exec)).lines[0].text, 'new')
+  assert.equal((await tool('read').execute({ file_path: 'patch-moved.txt' }, exec)).lines[0].text, 'moved')
+  await assert.rejects(() => tool('read').execute({ file_path: 'patch-delete.txt' }, exec), /not found/)
+  const removed = await patchTool.execute({ input: '*** Begin Patch\n*** Delete File: patch-moved.txt\n*** End Patch\n' }, exec)
+  assert.equal(removed.operations[0].status, 'completed')
+})
+
+await check('tool apply_patch: preflight rejects atomically before any write', async () => {
+  await connection.unlink(connection.resolvePath('atomic-should-not-exist.txt')).catch(() => {})
+  const patchTool = tool('apply_patch')
+  await assert.rejects(() => patchTool.execute({
+    input: [
+      '*** Begin Patch',
+      '*** Add File: atomic-should-not-exist.txt',
+      '+never',
+      '*** Update File: atomic-missing.txt',
+      '@@',
+      '-missing',
+      '+changed',
+      '*** End Patch',
+    ].join('\n'),
+  }, exec), /Patch rejected before any change/)
+  await assert.rejects(() => tool('read').execute({ file_path: 'atomic-should-not-exist.txt' }, exec), /not found/)
+  await assert.rejects(() => patchTool.execute({
+    input: '*** Begin Patch\n*** Update File: patch-a.txt\n@@\n-not-there\n+x\n*** End Patch\n',
+  }, exec), /hunk at patch line/)
 })
 
 await check('tool grep/glob render', async () => {
@@ -224,6 +285,7 @@ await check('tool remote_download: writes into the local workspace', async () =>
 })
 
 await check('tool bash: stdout, stderr, exit marker', async () => {
+  if (!connection.bashAvailable) return
   const result = await tool('bash').execute({ description: 'echo test', command: 'printf "out\\n"; printf "err\\n" >&2; exit 7' }, exec)
   assert.equal(result.exitCode, 7)
   const text = tool('bash').output.render({}, result)[0].text
@@ -232,9 +294,23 @@ await check('tool bash: stdout, stderr, exit marker', async () => {
 })
 
 await check('tool bash: timeout marker', async () => {
+  if (!connection.bashAvailable) return
   const result = await tool('bash').execute({ description: 'sleep', command: 'sleep 5', timeoutMs: 1000 }, exec)
   assert.equal(result.timedOut, true)
   assert.match(tool('bash').output.render({}, result)[0].text, /\[timed out after 1000ms\]/)
+})
+
+await check('tool pwsh: native PowerShell runs and returns its exit code', async () => {
+  if (connection.pwshCommand === null) return
+  const pwshTool = tool('pwsh')
+  const result = await pwshTool.execute({
+    description: 'powershell check',
+    command: "Write-Output 'ps-hello'; Write-Output '中文-ok'; exit 5",
+  }, exec)
+  assert.equal(result.exitCode, 5)
+  assert.match(result.stdout.text, /ps-hello/)
+  assert.match(result.stdout.text, /中文-ok/)
+  assert.match(pwshTool.output.render({}, result)[0].text, /\[exit code: 5\]/)
 })
 
 await check('tool read: out-of-range offset error', async () => {
@@ -331,6 +407,50 @@ await check('workspace: placeholder + DSH workspace + session binding', async ()
   assert.equal(await vault.findWorkspaceMapping(created.path), null)
 })
 
+await check('read-only remote workspace hides mutating local tools via restriction', async () => {
+  const placeholder = join(home, 'readonly-placeholder')
+  await mkdir(placeholder, { recursive: true })
+  await vault.addWorkspaceMapping({
+    workspaceId: 'ro-ws',
+    localPath: placeholder,
+    connectionId: profileId,
+    remoteRoot: '.',
+    title: 'readonly',
+    readOnly: true,
+  })
+  const names = []
+  const restrictions = []
+  const agent = {
+    session: { id: 'ro-session', header: { cwd: placeholder } },
+    ctx: {
+      effect(factory) {
+        const dispose = factory()
+        return typeof dispose === 'function' ? dispose : () => {}
+      },
+      tools: {
+        register(definition) {
+          names.push(definition.name)
+          return () => {}
+        },
+        restrict(filter) {
+          restrictions.push(filter)
+          return () => {}
+        },
+      },
+      systemPrompt: { section: () => () => {} },
+    },
+  }
+  const manager = new RemoteWorkspace({ get: () => undefined, on: () => () => {} }, vault)
+  await manager.registerForAgent(agent)
+  for (const name of ['read', 'grep', 'glob', 'remote_download']) assert.ok(names.includes(name), `${name} missing`)
+  for (const name of ['write', 'edit', 'apply_patch', 'bash', 'pwsh', 'remote_upload']) {
+    assert.equal(names.includes(name), false, `${name} must be omitted in read-only mode`)
+  }
+  assert.ok(restrictions.some((filter) => filter.deny?.includes('write') && filter.deny.includes('edit') && filter.deny.includes('apply_patch') && filter.deny.includes('bash') && filter.deny.includes('pwsh')))
+  await manager.removeRemoteWorkspace('ro-ws')
+  await manager.dispose()
+})
+
 await check('workspace: a dead binding connection is replaced by a live one', async () => {
   const entities = new Map()
   const registry = {
@@ -412,12 +532,12 @@ await check('preview: reads text, image and binary over the workspace binding', 
   assert.equal(text.kind, 'text')
   assert.equal(text.text, 'alpha\nbeta\n')
   assert.equal(text.lines, 2)
-  assert.equal(text.path, `${connection.remoteRoot}/preview.txt`)
+  assert.equal(text.path, connection.resolvePath('preview.txt'))
   assert.equal(text.truncated, false)
   assert.equal(text.connection.host, HOST)
   assert.equal(JSON.stringify(text.connection).includes(PASSWORD), false, 'preview must not leak the password')
 
-  const absolute = await previewManager.readPreviewFile({ ...request, path: `${connection.remoteRoot}/preview.txt` })
+  const absolute = await previewManager.readPreviewFile({ ...request, path: connection.resolvePath('preview.txt') })
   assert.equal(absolute.kind, 'text')
   assert.equal(absolute.text, 'alpha\nbeta\n')
 
@@ -463,6 +583,38 @@ await check('preview: reads text, image and binary over the workspace binding', 
   assert.equal(previewManager.agentTools.has(agent), true)
   assert.ok(registeredTools >= 6, `expected the remote tool set, got ${registeredTools}`)
   await previewManager.dispose()
+})
+
+await check('tool read_image: fetches bytes over SFTP and returns an image content block', async () => {
+  const saved = []
+  const attachments = {
+    imageLimits: {
+      mediaTypes: ['image/png', 'image/jpeg', 'image/webp', 'image/gif'],
+      maxImageBytes: 8 * 1024 * 1024,
+      maxMessageImageBytes: 8 * 1024 * 1024,
+    },
+    saveImage: async (input) => {
+      saved.push(input)
+      return { attachmentId: 'att-smoke', mediaType: input.mediaType, bytes: input.data.length, width: 1, height: 1, name: input.name }
+    },
+  }
+  const fakeContext = { get: (name) => (name === 'attachments' ? attachments : undefined) }
+  const readImage = tool('read_image', { ctx: fakeContext })
+  const value = await readImage.execute({ file_path: 'pixel.png' }, exec)
+  assert.equal(value.path, connection.resolvePath('pixel.png'))
+  assert.equal(value.image.attachmentId, 'att-smoke')
+  assert.equal(value.image.mediaType, 'image/png')
+  assert.equal(value.image.name, 'pixel.png')
+  const content = readImage.output.render({}, value)
+  assert.equal(content[0].type, 'text')
+  assert.match(content[0].text, /<type>image<\/type>/)
+  assert.equal(content[1].type, 'image')
+  assert.equal(content[1].attachment.attachmentId, 'att-smoke')
+  assert.equal(saved.length, 1)
+  await assert.rejects(
+    () => readImage.execute({ file_path: 'preview.txt' }, exec),
+    /does not declare a supported image format/,
+  )
 })
 
 await check('vault: reload from disk decrypts', async () => {

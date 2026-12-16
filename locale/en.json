@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "SSH remote workspace",
-    "description": "Manage encrypted SSH/SCP connections in Settings > SSH Remote. The New workspace flow lets you choose a local folder or a remote SSH workspace; sessions in a remote workspace read, write, edit, search and run commands on the remote host. Clicking a file path in a conversation previews that remote file in the right Sidebar. Credentials are stored with Windows DPAPI, host keys are pinned after you confirm the SHA256 fingerprint, and existing connections can be imported from SSH-SCP-er."
+    "description": "Manage encrypted SSH/SCP connections in Settings > SSH Remote. Remote workspaces run the native read, write, edit, apply_patch, read_image, grep, glob, bash and pwsh tools on Linux, macOS or Windows hosts with no Python, Node or ripgrep prerequisite. Remote folders use a distinct workspace icon, file links preview remote content in the right Sidebar, credentials stay encrypted and host keys are pinned."
   }
 }

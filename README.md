@@ -3,11 +3,14 @@
 SSH / SCP-er remote workspace for DeepSeek Harness.
 
 Turn a saved SSH connection into the agent's workspace: while a channel is on,
-the standard `read`, `write`, `edit`, `grep`, `glob` and `bash` tools run on the
-remote host instead of the local machine, and new sessions get a prompt section
-that names the remote root. The local session directory is untouched, so no
-local file is read or written by those tools. The plugin is built on the same
-connection model as the SSH/SCP-er desktop app and can import its vault.
+**every workspace tool of the standard DSH tool set** — `read`, `write`, `edit`,
+`apply_patch`, `read_image`, `grep`, `glob`, `bash` and `pwsh` — runs natively
+on the remote host instead of the local machine, and new sessions get a prompt
+section that names the remote root. The tool names, arguments and result
+envelopes stay the ones the model already knows. The local session directory is
+untouched, so no local file is read or written by those tools. The plugin is
+built on the same connection model as the SSH/SCP-er desktop app and can import
+its vault.
 
 The right Sidebar can also preview remote files. Clicking a file path in the
 conversation (a read/write/edit row, a diff card, a search result) opens the
@@ -17,7 +20,7 @@ longer ends in "file not found".
 
 ## Compatibility
 
-This release (`0.5.0`) targets DeepSeek Harness `0.3.0-rc.2` and declares
+This release (`1.0.0`) targets DeepSeek Harness `0.3.0-rc.2` and declares
 `engines.dsh: ^0.3.0-rc.2` — the 0.3 release line, including `0.3.0` final and
 later 0.3 patches. The plugin relies on that release's WebServer
 admission/owner-Peer contract and on the current slot shadowing semantics. It
@@ -101,6 +104,13 @@ The plugin replaces the workspace-directory flow with a first step that asks
   working directory, while the agent's `read`/`write`/`edit`/`grep`/`glob`/
   `bash` tools resolve paths against the **remote** root and execute over SSH.
 
+The sidebar marks remote Workspaces with a distinct **folder-plus-globe** icon
+(accent-colored, theme-aware) and the plugin's own remote-workspace list shows
+the same glyph and an **SSH** badge. Local Workspaces keep the shipped plain
+folder icon. The marker is derived from the persisted workspace binding and the
+sidebar row's stable `data-row-key="workspace:<workspaceId>"` identity; it needs
+no modification to DSH's workspace components.
+
 Bindings are resolved from the session's immutable `cwd` at `agent/created`, so
 forked and resumed sessions in the workspace stay remote automatically. Sessions
 outside a remote workspace (and every workspace created before this plugin was
@@ -123,8 +133,14 @@ above remains the way to create a remote workspace then.
 
 - Local: the DSH Workspace row and its placeholder directory, session logs,
   the sidebar file tree, workspace-files browsing and workspace diff cards.
-- Remote: every model-facing file/shell tool in sessions of that workspace, and
-  the content of a file previewed from that Session's conversation.
+- Remote: every model-facing workspace tool in sessions of that workspace
+  (`read`, `write`, `edit`, `apply_patch`, `read_image`, `grep`, `glob`,
+  `bash`, `pwsh`), and the content of a file previewed from that Session's
+  conversation. Read-only mode exposes only `read`, `read_image`, `grep`,
+  `glob` and `remote_download`; inherited local `write`, `edit`,
+  `apply_patch`, `str_replace_editor`, `bash`, `pwsh` and `remote_upload`
+  are hidden through a tool restriction, never left callable against the
+  local placeholder.
 - The sidebar file tree therefore shows the empty placeholder, not the remote
   directory; use the agent's tools, a conversation file link, or the Settings
   page to inspect remote files.
@@ -132,6 +148,41 @@ above remains the way to create a remote workspace then.
   machine, and only the local DSH workspace directory: put a file into the
   workspace folder (the placeholder shown in the sidebar) to upload it;
   downloaded files land there.
+- Non-workspace tools (web search, skills, schedules, subagents, UI helpers,
+  and so on) are not workspace-bound and stay local. The adaptation covers the
+  complete file/search/shell tool family shipped for a Workspace.
+
+## Remote host environments
+
+The same remote Workspace works against POSIX (Linux, macOS, BSD, and other
+Unix-like SSH servers) and native Windows OpenSSH servers. After the SSH
+handshake the plugin detects the remote OS, the login shell, and the shells
+actually available there. No configuration switch is needed.
+
+| Remote host | Default shell behavior | `bash` tool | `pwsh` tool |
+| --- | --- | --- | --- |
+| Linux/macOS/BSD | POSIX `sh`/`bash`; `uname` probe | runs through `bash -c` (falls back to `/bin/sh`) | uses remote `pwsh` if installed; otherwise a clear `SHELL_UNAVAILABLE` error |
+| Windows with OpenSSH + cmd | `cmd.exe` | `SHELL_UNAVAILABLE` unless the login shell is Git Bash/MSYS | runs Windows PowerShell, or pwsh 7 when present |
+| Windows with OpenSSH + PowerShell | Windows PowerShell | `SHELL_UNAVAILABLE` unless Git Bash/MSYS is the login shell | runs directly in the remote PowerShell |
+| Windows with Git Bash/MSYS login | Git Bash | runs through remote Git Bash | runs Windows PowerShell/pwsh through a BOM-prefixed script |
+
+**Zero remote prerequisites.** No helper is uploaded at connect time anymore:
+Python, Node.js, ripgrep, git, curl and package managers are not needed. File
+reads/writes/transfers use the standard SFTP subsystem; recursive `glob` and
+`grep` walk the SFTP namespace from the Node process on this computer. Shell
+commands use only the host's own login shell/PowerShell. Windows PowerShell
+commands are transferred as a temporary UTF-8-with-BOM `.ps1` file below
+`.dsh-ssh/` (created through SFTP and deleted after the call), so quotation,
+non-ASCII paths and command text are never reinterpreted by an outer shell;
+`.dsh-ssh/` is added to `.git/info/exclude` in a checkout. Windows OpenSSH SFTP
+spellings of both `/C:/...` and `C:/...` are accepted, and Windows paths are
+resolved case-insensitively with drive/UNC confinement to the workspace root.
+
+`remote_upload` preserves the local mode when it has execute bits; for a
+shebang script, an ELF binary, or a `*.sh`/`*.bash` file uploaded from Windows it
+adds execute permission where read permission exists, so a transferred program
+can be run on a POSIX host without a separate `chmod`. The setting is applied
+to the SFTP-published file and does not require a remote `chmod` command.
 
 ## Remote file preview
 
@@ -192,18 +243,39 @@ never returns a credential.
   dialog title, filter and initial directory arrive through environment
   variables (never as PowerShell source), and only the selected path is read
   back. The script is a local chooser: no file content leaves the machine.
-- Remote file tools are confined to the configured workspace root. `bash` is a
-  normal shell on the remote host and is not confined; use read-only mode when
-  the session should not run commands.
+- Remote file tools are confined to the configured workspace root, including
+  case-insensitive Windows containment and both Windows SFTP path spellings.
+  `bash`/`pwsh` are normal shells on the remote host and are not confined; use
+  read-only mode when the session should not run commands. Read-only mode
+  removes inherited local workspace tools as well as registering only the
+  remote read set.
 
 ## How remote tools work
 
-On first connection a single-file Python 3 helper is uploaded to
-`<workspace>/.dsh-ssh/agent.py` and registered in `.git/info/exclude`, so it
-never appears in `git status`. The helper serves fast recursive `grep` and
-`glob` over one SSH channel (using `rg` when installed, otherwise a bounded
-Python scanner). If the remote host has no usable `python3`, the plugin falls
-back to SFTP and shell utilities; file reads and writes always use SFTP.
+The plugin keeps DSH's native tool names through per-agent scope shadowing; it
+does not require DSH's optional execution-host daemon or a remote Node runtime.
+On first use of a remote Workspace it opens one SSH/SFTP connection, probes the
+OS and shells, and then serves all tools over that connection:
+
+- `read`, `write`, `edit`, `apply_patch` and `read_image` use SFTP file reads
+  and atomic temp-file/rename writes. `apply_patch` interprets the Codex-style
+  patch locally, preflights the complete patch before changing anything, and
+  then commits operations in order (a failure leaves truthful partial results).
+- `grep` and `glob` walk directories over SFTP in Node. They include hidden
+  entries, skip common VCS/vendor directories (`.git`, `node_modules`, virtual
+  environments, caches), skip files over 4 MiB for content search, and cover
+  the usual `**`, `*`, `?`, `{a,b}` and `[abc]` glob forms. No remote `rg`,
+  `grep`, `find`, Python or PowerShell search helper is used.
+- `bash` runs a fresh remote POSIX shell; `pwsh` runs a fresh remote PowerShell
+  (Windows PowerShell 5.1 by default, or `pwsh` 7 when available). Both return
+  the same foreground result envelope as DSH's shipped shell tools. Shell calls
+  are foreground-only; DSH background jobs (`run_in_background`/`job_*`) remain
+  local.
+- `remote_upload` / `remote_download` move file bytes over SFTP, preserving the
+  executable bit as described above.
+
+No `.dsh-ssh/agent.py` is installed now. Existing copies from ≤0.5.0 are
+harmless and can be deleted manually; they are never started by this release.
 
 ## Limits
 
@@ -222,7 +294,7 @@ back to SFTP and shell utilities; file reads and writes always use SFTP.
   after its agent registers the remote tool set. A Host restart therefore
   forgets that mapping until the Session is prompted again, while a
   remote-workspace Session is recognized from its bound `cwd` regardless.
-- `bash` runs with the SSH user's full privileges on the remote host.
+- `bash` / `pwsh` run with the SSH user's full privileges on the remote host.
 - The local side of `remote_upload` / `remote_download` is limited to the
   session's local DSH workspace directory — for a remote workspace that is the
   local placeholder directory `$DSH_HOME/dsh-ssh-scper/workspaces/…` that the
@@ -235,25 +307,40 @@ back to SFTP and shell utilities; file reads and writes always use SFTP.
   reports that the system dialog is unavailable and the path stays editable.
 - After installing or updating the plugin, restart DeepSeek Harness (or let the
   plugin manager recompose) so the Host half and the browser bundle are reloaded.
+- SFTP is required by all remote file tools. The plugin reports a clear
+  `SFTP_FAILED` error when the server has SFTP disabled; it does not fall back
+  to shell-based file copies.
 
 ## Verification performed
 
-- `test/integration.mjs` — 28 checks against a local paramiko SSH/SFTP server:
-  DPAPI vault round-trip, unknown host key refused with a fingerprint, pinned
-  connect, dead-transport rebuild, exec stdout/stderr/exit codes, SFTP
-  read/write/list, helper glob/grep, every tool's exact result envelope, timeout
-  marker, read-only tool set, key auth, SSH-SCP-er vault import, vault reload,
-  remote-Workspace placeholder + DSH workspace + session-cwd binding, the
-  Local-tab directory listing, the transfer boundary (a workspace file uploads;
-  a path outside the local workspace is refused for both upload and download),
-  and remote preview reads (UTF-8 text with line count, an absolute path inside
-  the root, an inline PNG, a binary file, refusal outside the root, and a local
-  Session refused).
+- `test/integration.mjs` — 33 checks against the bundled loopback paramiko
+  SSH/SFTP server. The suite was run twice on Windows: once with the Git Bash
+  login harness (port 2222) and once with `--shell pwsh` (port 2223, Windows
+  PowerShell login). Both runs passed. Coverage includes the vault/host-key
+  flow, dead-transport rebuild, native platform and shell detection, SFTP
+  read/write/list, `glob`/`grep`, the complete native tool set (`read`, `write`,
+  `edit`, `apply_patch`, `read_image`, `glob`, `grep`, `bash`, `pwsh`,
+  `remote_upload`, `remote_download`), patch preflight/atomic refusal and
+  add/update/move/delete commits, shell timeout and exit markers, read-only
+  tool omission plus the inherited-tool restriction, key auth, vault import and
+  reload, remote-workspace binding, transfer confinement, and remote preview
+  reads.
+- `test/remote-env.mjs` — 11 no-server checks for POSIX and Windows workspace
+  paths (including `/C:/...` and `C:/...` SFTP forms and case-insensitive
+  Windows containment), shell quoting, PowerShell and POSIX `pwsh` wrappers,
+  Linux platform detection, DSH-style glob semantics, execute-bit preservation
+  for shebang uploads, and the Codex-style patch parser/applier. The POSIX
+  branches are also covered by these deterministic
+  path/wrapper checks; the paramiko harness on this Windows host exercises the
+  Windows-native server paths end to end.
 - `test/preview-routing.mjs` — the browser bundle's tab-type claim, driven against
   the real client factory with a fake loader, Session catalog and plugin routes:
   a bound remote-workspace Session and a legacy global-channel Session are
   claimed, while local, unknown, absolute and non-address strings stay with the
-  shipped preview; the tab body registers under the definition id.
+  shipped preview; the tab body registers under the definition id. It also
+  drives the sidebar icon decoration: a row with `workspace:<remoteWorkspaceId>`
+  receives the remote marker and masked folder-plus-globe style while a local
+  row does not.
 - `test/local-paths.mjs` — the transfer boundary in isolation: canonical root,
   `..` and absolute escapes, sibling-directory prefix confusion, symlinked
   source/target, missing parents, directories, reserved Windows device names
@@ -262,7 +349,8 @@ back to SFTP and shell utilities; file reads and writes always use SFTP.
   files, NUL and invalid-UTF-8 rejection, raster-image MIME and caps, and SVG
   staying source text.
 - `test/validate-schemas.mjs` — every tool output schema validated by the
-  harness's own `assertSupportedJsonSchema` inside the DSH runtime.
+  harness's own `assertSupportedJsonSchema` inside the DSH runtime: 11/11
+  accepted (`read_image` included).
 - `test/render-check.mjs` — the browser bundle evaluates as a lazy factory,
   registers the Settings page, all three workspace-flow holes and the remote
   preview type/body, renders the Settings page and the preview's loading state,
@@ -279,38 +367,30 @@ back to SFTP and shell utilities; file reads and writes always use SFTP.
   cross-origin fence.
   This is the regression test for the "HTTP 404" every plugin request used to
   receive when the prefix path carried a trailing slash.
-- Live reachability probe: the saved SSH-SCP-er connection (key auth, pinned
-  SHA-256) connected through `RemoteWorkspace.test()` in 2.3 s, its fingerprint
-  matched the pin, its remote root resolved, and `echo dsh-scper-ok` returned
-  exit 0 — that server is reachable; the reported failure was the Web route,
-  not SSH.
-- Manual end-to-end check in a live DSH session: `bash`/`read`/`grep`/`glob`
-  executed inside the SSH workspace root, not the local session directory.
-- In the live DSH `0.3.0-rc.2` Web GUI with this checkout linked as the profile
-  bundle, the client half was checked through the accessibility tree: all three
-  `*.directoryFlow` slots report `dsh-ssh-scper` at priority -1 as the active
-  occupant with the shipped picker shadowed at 0, and `settings.section` plus
-  `sidebar.right.pane.tab` carry this plugin's entries. **Settings → SSH 远程**
-  rendered live state from the Host route; its **创建远程工作区** dialog showed
-  the saved connections, and the sidebar **添加工作区** action opened the
-  Local/Remote flow whose Local tab listed the host directory through the
-  plugin route. Both dialogs were cancelled without changing data. The remote
-  preview pane and pixel-level layout were not visually inspected; check them
-  after installation. If another plugin wins a directory-flow slot, use
-  **Settings → SSH 远程 → 远程工作区** to create and open a remote workspace.
+- `test/seed-enabled.mjs` is a development helper, not a test.
 
 ### Reproduce the checks
 
 `test/integration.mjs` and `test-ssh-server/verify.js` run against the bundled
 SSH/SFTP test double: a loopback-only (`127.0.0.1:2222`) paramiko server with
-fake credentials, never a real host. Start it first — it generates its own host
-key, client key and fingerprint on first run:
+fake credentials, never a real host. It needs Python + paramiko for the test
+double only (never on the remote host). Start it first — it generates its own
+host key, client key and fingerprint on first run:
 
 ```sh
 npm install                                 # ssh2, for both suites
-python test-ssh-server/server.py            # listens on 127.0.0.1:2222
-node --test test/integration.mjs            # 28 checks
+python test-ssh-server/server.py            # Git Bash login, 127.0.0.1:2222
+node --test test/integration.mjs            # 33 checks
 node test-ssh-server/verify.js              # 9 steps at the ssh2 layer
+node test/remote-env.mjs                    # 11 POSIX/Windows adapter checks
+```
+
+To exercise a Windows-native PowerShell login, start a second copy on another
+port and point the suite at it:
+
+```sh
+python test-ssh-server/server.py --port 2223 --shell pwsh --workspace ./test-ssh-server/workspace-pwsh
+TEST_SSH_PORT=2223 node --test test/integration.mjs
 ```
 
 `test/render-check.mjs` renders the browser bundle and needs react and

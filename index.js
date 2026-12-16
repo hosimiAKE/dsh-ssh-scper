@@ -205,11 +205,7 @@ class RemoteWorkspace {
         fingerprint: connection.fingerprint,
         remoteRoot: connection.remoteRoot,
         connectedAt: connection.connectedAt,
-        helperAvailable: connection.helper !== null,
-        helperError: connection.lastHelperError ?? null,
-        helperVersion: connection.helperInfo?.version ?? null,
-        helperPython: connection.helperInfo?.python ?? null,
-        ripgrep: connection.helperInfo?.rg ?? null,
+        ...describeNativeEnvironment(connection),
       })
     }
     return {
@@ -286,11 +282,7 @@ class RemoteWorkspace {
       id,
       fingerprint: connection.fingerprint,
       remoteRoot: connection.remoteRoot,
-      helperAvailable: connection.helper !== null,
-      helperError: connection.lastHelperError ?? null,
-      helperVersion: connection.helperInfo?.version ?? null,
-      helperPython: connection.helperInfo?.python ?? null,
-      ripgrep: connection.helperInfo?.rg ?? null,
+      ...describeNativeEnvironment(connection),
     }
   }
 
@@ -349,8 +341,8 @@ class RemoteWorkspace {
     if (profile === null) throw new VaultError('找不到该连接。', 'UNKNOWN_CONNECTION')
     const connection = new RemoteConnection(profile, { connectTimeoutMs: 20_000, localWorkspaceRoot: process.cwd() })
     try {
-      // A test is a read-only probe: it must not upload the remote helper.
-      await connection.connect({ prepareHelper: false })
+      // A test is a read-only probe: it performs no write on the remote host.
+      await connection.connect()
       const probe = await connection.exec('echo dsh-scper-ok', { timeoutMs: 15_000 })
       const ok = probe.code === 0 && probe.stdout.includes('dsh-scper-ok')
       const summary = {
@@ -358,11 +350,7 @@ class RemoteWorkspace {
         latencyMs: Date.now() - started,
         fingerprint: connection.fingerprint,
         remoteRoot: connection.remoteRoot,
-        helperAvailable: connection.helper !== null,
-        helperError: connection.lastHelperError ?? null,
-        helperVersion: connection.helperInfo?.version ?? null,
-        helperPython: connection.helperInfo?.python ?? null,
-        ripgrep: connection.helperInfo?.rg ?? null,
+        ...describeNativeEnvironment(connection),
         probe: { code: probe.code, stdout: probe.stdout.trim(), stderr: probe.stderr.trim().slice(0, 2000) },
       }
       await connection.dispose().catch(() => {})
@@ -874,6 +862,19 @@ class RemoteWorkspace {
       })
       const disposers = []
       const registrationFailures = []
+      // In read-only mode the createRemoteTools() factory omits mutating
+      // tools. Restrict inherited local tools with the same names as well:
+      // otherwise the shipped local write/edit/apply_patch/bash/pwsh would
+      // stay callable in a Session that is supposed to be remote read-only.
+      if (readOnly && typeof agent.ctx.tools.restrict === 'function') {
+        try {
+          disposers.push(agent.ctx.tools.restrict({
+            deny: ['write', 'edit', 'apply_patch', 'str_replace_editor', 'bash', 'pwsh', 'remote_upload'],
+          }))
+        } catch (error) {
+          manager.lastError = `read-only restriction skipped: ${String(error?.message ?? error)}`
+        }
+      }
       for (const definition of tools) {
         try {
           disposers.push(agent.ctx.tools.register(definition))
@@ -893,33 +894,6 @@ class RemoteWorkspace {
           }
         }
         return () => {}
-      }
-      // On Windows the shipped shell tool is `pwsh`; a local PowerShell must not
-      // run while the session believes it operates the remote host.
-      if (process.platform === 'win32') {
-        try {
-          disposers.push(agent.ctx.tools.register({
-            name: 'pwsh',
-            description: 'PowerShell is unavailable in the active remote workspace; use the bash tool, which runs on the remote POSIX host.',
-            parameters: {
-              type: 'object',
-              properties: {
-                description: { type: 'string', description: 'Clear, concise description of what this command does.' },
-                command: { type: 'string', description: 'The PowerShell command to execute.' },
-              },
-              required: ['description', 'command'],
-            },
-            output: {
-              schema: { type: 'string' },
-              render: (_args, value) => [{ type: 'text', text: String(value) }],
-            },
-            async execute() {
-              throw new Error('the active remote workspace is a POSIX host; use the bash tool instead of pwsh')
-            },
-          }))
-        } catch (error) {
-          manager.lastError = `pwsh shadow skipped: ${String(error?.message ?? error)}`
-        }
       }
       const promptSnapshot = {
         host: profile.host,
@@ -1067,6 +1041,27 @@ function previewErrorOf(error, remotePath) {
 }
 
 /**
+ * Public, credential-free facts about the native adapter of one live channel.
+ * The legacy helper keys stay in the response shape so older clients keep
+ * rendering during a rolling plugin update; no Python or ripgrep is required.
+ */
+function describeNativeEnvironment(connection) {
+  return {
+    platform: connection.platform ?? null,
+    environment: connection.environment ?? null,
+    shell: connection.defaultDialect ?? null,
+    bashAvailable: Boolean(connection.bashAvailable),
+    pwshAvailable: connection.pwshCommand !== null && connection.pwshCommand !== undefined,
+    searchMode: 'sftp',
+    helperAvailable: connection.platform !== null && connection.platform !== undefined,
+    helperError: null,
+    helperVersion: 4,
+    helperPython: null,
+    ripgrep: false,
+  }
+}
+
+/**
  * Render the model-facing prompt section for one remote workspace.
  * @param {{host:string, port:number, username:string, remoteRoot:string, readOnly:boolean, title:string}} snapshot
  * @returns {string} prompt section text.
@@ -1078,9 +1073,11 @@ function promptTextFor(snapshot) {
     `This session operates on a remote host: ${snapshot.username}@${snapshot.host}:${snapshot.port}.`,
     ...(snapshot.title === '' ? [] : [`DSH Workspace: ${snapshot.title}.`]),
     `Workspace root on the remote host: \`${snapshot.remoteRoot}\`. ${mode}`,
-    'The tools `read`, `write`, `edit`, `grep`, `glob` and `bash` run on that remote host, not on the local machine. Relative paths resolve against the remote workspace root, and results show remote paths.',
+    'The workspace tools `read`, `write`, `edit`, `apply_patch`, `read_image`, `grep`, `glob`, `bash` and `pwsh` all run on that remote host, not on the local machine. Relative paths resolve against the remote workspace root, and results show remote paths. In read-only mode only the reading tools are available.',
+    'Use `bash` for POSIX hosts and `pwsh` for Windows hosts. Each shell tool uses the remote host\'s own shell (POSIX sh/bash or Windows PowerShell); the model-facing tool names stay native to DSH.',
+    'No Python, Node, ripgrep or uploaded helper is needed on the remote host: file reads/writes, recursive search and uploads use SFTP directly.',
     'The local session workspace directory is not used by those tools. `remote_upload` / `remote_download` move files between the local and remote host, but on the local side they are restricted to this session\'s local DSH workspace directory (the folder shown in the sidebar). Put files there before uploading; downloaded files land there.',
-    'Verify changes on the remote host (for example by running tests with `bash`) before reporting them as done.',
+    'Verify changes on the remote host (for example by running tests with the remote shell tool) before reporting them as done.',
   ].join('\n')
 }
 

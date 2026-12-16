@@ -20,6 +20,42 @@ const args = process.argv.slice(2)
 const hostSessionIds = args.includes('--host-session') ? ['s-global'] : []
 
 let registration
+const REMOTE_ATTR = 'data-dsh-ssh-scper-remote-workspace'
+function makeWorkspaceRow(key) {
+  const attributes = new Map([['data-row-key', key]])
+  return {
+    getAttribute: (name) => (attributes.has(name) ? attributes.get(name) : null),
+    setAttribute: (name, value) => { attributes.set(name, String(value)) },
+    hasAttribute: (name) => attributes.has(name),
+    removeAttribute: (name) => { attributes.delete(name) },
+  }
+}
+const workspaceRows = [makeWorkspaceRow('workspace:ws-remote'), makeWorkspaceRow('workspace:ws-local')]
+const headChildren = []
+const fakeDocument = {
+  head: {
+    appendChild(node) {
+      headChildren.push(node)
+      node.remove = () => {
+        const index = headChildren.indexOf(node)
+        if (index !== -1) headChildren.splice(index, 1)
+      }
+      return node
+    },
+  },
+  getElementById(id) {
+    return headChildren.find((node) => node.id === id) ?? null
+  },
+  createElement(tag) {
+    return { tagName: tag.toUpperCase(), id: '', textContent: '' }
+  },
+  querySelectorAll(selector) {
+    if (selector === '[data-row-key^="workspace:"]') return workspaceRows
+    if (selector === `[${REMOTE_ATTR}]`) return workspaceRows.filter((row) => row.hasAttribute(REMOTE_ATTR))
+    return []
+  },
+  body: {},
+}
 const sessions = {
   list: {
     getSnapshot: () => ({
@@ -70,6 +106,7 @@ const sandbox = {
   clearTimeout,
   confirm: () => false,
   URL,
+  document: fakeDocument,
   JSON,
   Date,
   Math,
@@ -169,6 +206,18 @@ check('the body registers under the definition id in the tab seat', () => {
   if (body === undefined) throw new Error('no sidebar.right.pane.tab registration')
   if (body.key !== 'dsh-ssh-scper/remote-file') throw new Error(`unexpected body key ${body.key}`)
   if (body.locale !== 'sshScper') throw new Error('body must use the plugin locale namespace')
+})
+
+check('sidebar rows for remote workspaces get a distinct remote-folder icon', () => {
+  if (workspaceRows[0].getAttribute(REMOTE_ATTR) !== 'true') throw new Error('remote workspace row was not marked')
+  if (workspaceRows[1].hasAttribute(REMOTE_ATTR)) throw new Error('local workspace row was marked remote')
+  const style = headChildren.find((node) => node.id === 'dsh-ssh-scper-remote-workspace-icons')
+  if (style === undefined) throw new Error('remote icon style was not installed')
+  if (!style.textContent.includes('mask:')) throw new Error('remote folder mask icon missing')
+  if (!decodeURIComponent(style.textContent).includes('<circle cx="17.5"')) {
+    throw new Error('remote folder glyph does not contain the globe badge')
+  }
+  if (!style.textContent.includes(`[${REMOTE_ATTR}="true"]`)) throw new Error('remote icon scope selector missing')
 })
 
 console.log(`\nRESULT: ${failures.length === 0 ? 'PASS' : 'FAIL'} (${failures.length} failure(s))`)

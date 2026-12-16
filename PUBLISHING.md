@@ -4,10 +4,9 @@ Verified on 2026-12-15 against DSH 0.3.0-rc.2, dshmarket 1.88.1,
 pnpm 11.28.5, and npm 12.2.3. Re-check these steps after a DSH, pnpm, or npm
 major upgrade.
 
-Current release status: `dsh-ssh-scper@0.5.0` is published on npm
-(`dist-tags.latest` is `0.5.0`, 633,011-byte tarball, integrity verified), the
-GitHub catalog entry is merged, and the repo main branch contains the release
-commit.
+Current checkout version: `dsh-ssh-scper@1.0.0`. The last published release at
+the time of writing was `0.5.0` (633,011-byte tarball, integrity verified);
+publish 1.0.0 with the steps below after the release review.
 
 ## Publish a release
 
@@ -85,7 +84,8 @@ Other manifest invariants:
   manager and Settings page read `meta.title`, `meta.description` and
   `icon.svg` from these exports without activating the plugin.
 - `files` covers the runtime: `index.js`, `client.js`, `lib/*` (including
-  `remote-helper.py` and `pick-file.ps1`), `cordis.patch.yml`,
+  `patch.js` and `pick-file.ps1`; no remote helper script is shipped or
+  uploaded anymore), `cordis.patch.yml`,
   `locale/{en,zh}.json`, `icon.svg`, `README.md` and `LICENSE`. Tests, assets
   and this file are not in the npm package.
 

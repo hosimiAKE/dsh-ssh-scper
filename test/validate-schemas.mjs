@@ -28,6 +28,7 @@ const tools = createRemoteTools({
   connection: () => null,
   readOnly: () => false,
   getAgentCwd: async () => undefined,
+  ctx: { get: (name) => (name === 'attachments' ? {} : undefined) },
 })
 let failures = 0
 for (const tool of tools) {

@@ -86,6 +86,7 @@ window.__ModuleLoader__.load({
     const routing = {
       byRoot: new Map(),
       sessionIds: new Set(),
+      workspaceIds: new Set(),
       refreshed: false,
       attempts: 0,
     }
@@ -175,11 +176,13 @@ window.__ModuleLoader__.load({
           if (key !== '') byRoot.set(key, row)
         }
         routing.byRoot = byRoot
+        routing.workspaceIds = new Set(rows.map((row) => String(row?.workspaceId ?? '')).filter(Boolean))
         routing.sessionIds = new Set(
           Array.isArray(sessions?.sessionIds) ? sessions.sessionIds.map((id) => String(id)) : [],
         )
         routing.refreshed = true
         rememberRouting(rows)
+        markRemoteWorkspaceRows()
       } catch {
         // The Host half may still be starting, or predate these routes; the
         // Session-catalog subscription and the Settings page retry.
@@ -221,12 +224,82 @@ window.__ModuleLoader__.load({
           if (key !== '') byRoot.set(key, row)
         }
         routing.byRoot = byRoot
+        routing.workspaceIds = new Set(rows.map((row) => String(row?.workspaceId ?? '')).filter(Boolean))
       } catch {
         // A malformed or unavailable cache is ignored; the Host refresh wins.
       }
     }
 
     hydrateRouting()
+
+    // ---------------------------------------------------------------------
+    // Remote workspace icon
+    //
+    // The shipped sidebar renders every Workspace with the same folder glyph
+    // and identifies each row as `data-row-key="workspace:<workspaceId>"`.
+    // There is no icon slot on that row, so decorate the live row element and
+    // mask its SVG with a folder-plus-globe glyph. The mutation observer keeps
+    // the mark in sync as React re-renders the list; any DOM failure is ignored
+    // so it can never take the rest of the client bundle down.
+    // ---------------------------------------------------------------------
+    const REMOTE_ROW_ATTR = 'data-dsh-ssh-scper-remote-workspace'
+    const REMOTE_STYLE_ID = 'dsh-ssh-scper-remote-workspace-icons'
+    const REMOTE_FOLDER_SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7.5A2.5 2.5 0 0 1 5.5 5h4l2 2h5A2.5 2.5 0 0 1 18 9.5v2.2"/><path d="M3 7.5v9A2.5 2.5 0 0 0 5.5 19H11"/><circle cx="17.5" cy="17" r="4"/><path d="M13.5 17h8M17.5 13c1.8 1.4 1.8 6.6 0 8M17.5 13c-1.8 1.4-1.8 6.6 0 8"/></svg>'
+    const REMOTE_FOLDER_MASK = `url("data:image/svg+xml,${encodeURIComponent(REMOTE_FOLDER_SVG)}")`
+
+    /** Mark the live sidebar rows whose workspace id belongs to a remote binding. */
+    function markRemoteWorkspaceRows() {
+      if (typeof document === 'undefined') return
+      try {
+        const rows = document.querySelectorAll('[data-row-key^="workspace:"]')
+        for (const row of rows) {
+          const key = String(row.getAttribute('data-row-key') || '')
+          const id = key.startsWith('workspace:') ? key.slice('workspace:'.length) : ''
+          const remote = id !== '' && routing.workspaceIds.has(id)
+          if (remote) {
+            if (row.getAttribute(REMOTE_ROW_ATTR) !== 'true') row.setAttribute(REMOTE_ROW_ATTR, 'true')
+          } else if (row.hasAttribute(REMOTE_ROW_ATTR)) {
+            row.removeAttribute(REMOTE_ROW_ATTR)
+          }
+        }
+      } catch {
+        // Decoration only; never break the sidebar.
+      }
+    }
+
+    /** Install the remote-row marker and its theme-aware mask icon for this plugin lifetime. */
+    function installRemoteWorkspaceIcons() {
+      if (typeof document === 'undefined' || document.head === undefined) return () => {}
+      let style = document.getElementById(REMOTE_STYLE_ID)
+      if (style === null) {
+        style = document.createElement('style')
+        style.id = REMOTE_STYLE_ID
+        style.textContent = [
+          `[${REMOTE_ROW_ATTR}="true"] > span:first-child { color: var(--dsw-alias-state-business-primary, #4d6bfe) !important; }`,
+          `[${REMOTE_ROW_ATTR}="true"] > span:first-child > svg { display: block !important; width: 16px !important; height: 16px !important; background-color: currentColor !important; -webkit-mask: ${REMOTE_FOLDER_MASK} center / 16px 16px no-repeat !important; mask: ${REMOTE_FOLDER_MASK} center / 16px 16px no-repeat !important; }`,
+          `[${REMOTE_ROW_ATTR}="true"] > span:first-child > svg > * { display: none !important; }`,
+        ].join('\n')
+        document.head.appendChild(style)
+      }
+      markRemoteWorkspaceRows()
+      let observer
+      if (typeof MutationObserver === 'function') {
+        const target = document.body || document.documentElement
+        if (target !== null && target !== undefined) {
+          observer = new MutationObserver(() => markRemoteWorkspaceRows())
+          observer.observe(target, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-row-key'] })
+        }
+      }
+      return () => {
+        try { observer?.disconnect() } catch { /* ignore */ }
+        try { style?.remove() } catch { /* ignore */ }
+        try {
+          for (const row of document.querySelectorAll(`[${REMOTE_ROW_ATTR}]`)) row.removeAttribute(REMOTE_ROW_ATTR)
+        } catch {
+          // ignore
+        }
+      }
+    }
 
     /** `formatBytes` for a short file-size label. */
     function formatBytes(value) {
@@ -448,6 +521,9 @@ window.__ModuleLoader__.load({
       helperFallback: '未启用（改用 shell 回退）',
       helperPython: 'Python',
       ripgrep: 'ripgrep',
+      nativeAdapter: '原生适配',
+      searchViaSftp: 'SFTP 直接搜索（无需远端依赖）',
+      remoteFolderLegend: 'SSH 远程工作区',
       latency: '延迟',
       hostKeyTitle: '确认主机身份',
       hostKeyTarget: '连接',
@@ -607,6 +683,9 @@ window.__ModuleLoader__.load({
       helperFallback: 'off (shell fallback)',
       helperPython: 'Python',
       ripgrep: 'ripgrep',
+      nativeAdapter: 'Native adapter',
+      searchViaSftp: 'SFTP search (no remote dependencies)',
+      remoteFolderLegend: 'SSH remote workspace',
       latency: 'Latency',
       hostKeyTitle: 'Confirm host identity',
       hostKeyTarget: 'Connection',
@@ -731,6 +810,27 @@ window.__ModuleLoader__.load({
 
     function Badge(props) {
       return h('span', { style: styles.badge(props.tone) }, props.children)
+    }
+
+    /** Remote-workspace glyph: a folder with a small network globe badge. */
+    function RemoteFolderGlyph(props) {
+      const size = props?.size ?? 16
+      return h('svg', {
+        width: size,
+        height: size,
+        viewBox: '0 0 24 24',
+        fill: 'none',
+        stroke: 'currentColor',
+        strokeWidth: 1.8,
+        strokeLinecap: 'round',
+        strokeLinejoin: 'round',
+        'aria-hidden': 'true',
+        style: { flex: 'none', color: colors.accent },
+      },
+        h('path', { d: 'M3 7.5A2.5 2.5 0 0 1 5.5 5h4l2 2h5A2.5 2.5 0 0 1 18 9.5v2.2' }),
+        h('path', { d: 'M3 7.5v9A2.5 2.5 0 0 0 5.5 19H11' }),
+        h('circle', { cx: 17.5, cy: 17, r: 4 }),
+        h('path', { d: 'M13.5 17h8M17.5 13c1.8 1.4 1.8 6.6 0 8M17.5 13c-1.8 1.4-1.8 6.6 0 8' }))
     }
 
     function Field(props) {
@@ -1383,7 +1483,7 @@ window.__ModuleLoader__.load({
           selected !== undefined && !selected.fingerprint
             ? h('div', { style: styles.notice(colors.warn), role: 'status' }, t('remoteNeedPin'))
             : null,
-          h(Field, { label: t('remoteRootLabel'), required: true, value: remoteRoot, onChange: setRemoteRoot, placeholder: '/home/user/project 或 .' }),
+          h(Field, { label: t('remoteRootLabel'), required: true, value: remoteRoot, onChange: setRemoteRoot, placeholder: '/home/user/project、C:\\\\project 或 .' }),
           h(Field, { label: t('remoteNameLabel'), value: name, onChange: setName }),
           notice === '' ? null : h('div', { style: styles.notice(colors.success), role: 'status' }, notice),
           error === '' ? null : h('div', { style: styles.notice(colors.error), role: 'alert' }, error),
@@ -1460,11 +1560,13 @@ window.__ModuleLoader__.load({
       const live = props.live
       const pinned = connection.fingerprint !== null && connection.fingerprint !== undefined
       const fingerprintText = pinned ? connection.fingerprint.value : ''
-      const helperText = live === undefined
+      const nativeText = live === undefined
         ? null
-        : live.helperAvailable
-          ? `${t('helper')}: ${t('helperOk')} (Python ${live.helperPython || '?'}${live.ripgrep ? ', rg' : ''})`
-          : `${t('helper')}: ${t('helperFallback')}${live.helperError ? ` — ${String(live.helperError).slice(0, 160)}` : ''}`
+        : live.platform
+          ? `${t('nativeAdapter')}: ${live.platform === 'windows' ? 'Windows' : live.platform === 'posix' ? 'POSIX' : String(live.platform)}`
+            + `${live.shell ? ` · ${String(live.shell)}` : ''}${live.bashAvailable ? ' · bash' : ''}${live.pwshAvailable ? ' · PowerShell' : ''}`
+            + ` · ${t('searchViaSftp')}`
+          : `${t('nativeAdapter')}: ${live.helperError ? String(live.helperError).slice(0, 160) : t('helperFallback')}`
       return h('li', { style: { ...styles.card, display: 'grid', gap: 8 } },
         h('div', { style: styles.between },
           h('div', { style: styles.textColumn },
@@ -1477,7 +1579,7 @@ window.__ModuleLoader__.load({
             h('span', { style: { color: colors.textFaint, fontSize: 12 } },
               `${t('root')}: ${connection.remoteRoot}`),
             pinned ? h('code', { style: { ...styles.mono, color: colors.textFaint } }, fingerprintText) : null,
-            helperText === null ? null : h('span', { style: { color: colors.textFaint, fontSize: 12 } }, helperText)),
+            nativeText === null ? null : h('span', { style: { color: colors.textFaint, fontSize: 12 } }, nativeText)),
           h('div', { style: styles.row },
             h('button', { type: 'button', style: styles.button, disabled: props.busy, onClick: props.onTest }, props.busyAction === 'test' ? t('testing') : t('test')),
             h('button', {
@@ -1663,7 +1765,10 @@ window.__ModuleLoader__.load({
               remoteWorkspaces.map((row) => h('li', { key: row.workspaceId, style: { ...styles.card, padding: 10, display: 'grid', gap: 4 } },
                 h('div', { style: styles.between },
                   h('div', { style: styles.textColumn },
-                    h('strong', null, row.title || row.workspaceId),
+                    h('div', { style: styles.row },
+                      h(RemoteFolderGlyph, { size: 16 }),
+                      h('strong', null, row.title || row.workspaceId),
+                      h(Badge, { tone: colors.accent }, t('previewRemoteBadge'))),
                     h('span', { style: { color: colors.textDim, fontSize: 12 } },
                       `${row.username || '?'}@${row.host || '?'} · ${t('root')}: ${row.remoteRoot}`),
                     h('span', { style: { color: colors.textFaint, fontSize: 12 } }, row.localPath)),
@@ -2164,6 +2269,7 @@ window.__ModuleLoader__.load({
         }, 'dsh-ssh-scper: preview routing focus')
       }
       ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'dsh-ssh-scper: dictionaries')
+      ctx.effect(() => installRemoteWorkspaceIcons(), 'dsh-ssh-scper: remote workspace icons')
       const bound = ctx.locale.bind(NS)
       boundT = bound
       // Replace the workspace-directory flow in the sidebar, the empty-state
