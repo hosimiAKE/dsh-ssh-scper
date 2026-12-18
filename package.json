@@ -1,7 +1,7 @@
 {
   "name": "dsh-ssh-scper",
-  "version": "1.0.0",
-  "description": "SSH remote workspace for DeepSeek Harness: use the native read, write, edit, apply_patch, read_image, grep, glob, bash and pwsh tools on Linux or Windows hosts over SSH/SFTP with zero remote runtime dependencies. Clicking a file path in the conversation previews the remote file in the right Sidebar.",
+  "version": "1.1.0",
+  "description": "SSH remote workspace for DeepSeek Harness: use the native read, write, edit, apply_patch, read_image, grep, glob, bash and pwsh tools, interactive terminals and file previews on Linux or Windows hosts over SSH/SFTP with zero remote runtime dependencies. Clicking a file path in the conversation previews the remote file in the right Sidebar.",
   "type": "module",
   "license": "MIT",
   "repository": {
@@ -17,6 +17,7 @@
     "deepseek-harness",
     "ssh",
     "sftp",
+    "terminal",
     "remote-workspace"
   ],
   "icon": "./icon.svg",

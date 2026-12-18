@@ -19,7 +19,9 @@ Features
   same absolute forward-slash Windows paths as the exec shell, so
   ``realpath(".")`` == the workspace path that shell commands see
   (``C:/Users/.../workspace``); shell ``pwd`` is shimmed to ``pwd -W`` to match.
-* Interactive shell channels are NOT implemented (see README).
+* PTY flags (`pty-req`, window changes) are accepted for exec channels, with
+  stderr merged into the channel. No OS-level ConPTY/POSIX PTY is allocated;
+  direct interactive `shell` channels are not implemented (see README).
 * Clean shutdown on Ctrl+C (also supports --shutdown-file for automation).
 
 Usage:
@@ -522,12 +524,40 @@ class HarnessServerInterface(paramiko.ServerInterface):
         return True
 
     def check_channel_shell_request(self, channel):
-        # Interactive shells are deliberately not implemented.
+        # Direct interactive `shell` requests are not implemented. Terminal
+        # adapters (and DSH) can execute an interactive shell with a PTY.
         return False
 
     def check_channel_pty_request(self, channel, term, width, height, pixelwidth, pixelheight, modes):
-        return False
+        # The test double accepts the PTY request for exec channels. It merges
+        # stderr into the channel like a real PTY and records the window size,
+        # but it does not allocate an OS-level ConPTY/POSIX PTY.
+        channel._harness_pty = {
+            "term": term,
+            "width": width,
+            "height": height,
+            "pixelwidth": pixelwidth,
+            "pixelheight": pixelheight,
+        }
+        log("pty request term=%s width=%s height=%s" % (term, width, height))
+        return True
 
+    def check_channel_window_change_request(self, channel, width, height, pixelwidth, pixelheight):
+        channel._harness_window = (width, height, pixelwidth, pixelheight)
+        log("window change width=%s height=%s" % (width, height))
+        return True
+
+    def check_channel_signal_request(self, channel, sig):
+        proc = getattr(channel, "_harness_proc", None)
+        signum = getattr(signal, "SIG" + str(sig).upper(), None)
+        if proc is None or signum is None or proc.poll() is not None:
+            return False
+        try:
+            proc.send_signal(signum)
+            log("signal %s delivered to pid=%s" % (sig, proc.pid))
+            return True
+        except Exception:
+            return False
 
 # ---------------------------------------------------------------------------
 # The harness itself
@@ -822,11 +852,13 @@ class SSHTestHarness:
             return
         with self.procs_lock:
             self.active_procs.add(proc)
+        channel._harness_proc = proc
+        is_pty = getattr(channel, "_harness_pty", None) is not None
         stdout_thread = threading.Thread(
             target=self._pump_out, args=(proc.stdout, channel.send, False), daemon=True
         )
         stderr_thread = threading.Thread(
-            target=self._pump_out, args=(proc.stderr, channel.send_stderr, True), daemon=True
+            target=self._pump_out, args=(proc.stderr, channel.send if is_pty else channel.send_stderr, not is_pty), daemon=True
         )
         stdin_thread = threading.Thread(
             target=self._pump_in, args=(channel, proc), daemon=True

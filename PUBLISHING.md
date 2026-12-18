@@ -4,9 +4,9 @@ Verified on 2026-12-15 against DSH 0.3.0-rc.2, dshmarket 1.88.1,
 pnpm 11.28.5, and npm 12.2.3. Re-check these steps after a DSH, pnpm, or npm
 major upgrade.
 
-Current checkout version: `dsh-ssh-scper@1.0.0`. The last published release at
-the time of writing was `0.5.0` (633,011-byte tarball, integrity verified);
-publish 1.0.0 with the steps below after the release review.
+Current checkout version: `dsh-ssh-scper@1.1.0`. Check the npm registry for the
+latest published release, then publish the current version with the steps below
+after the release review.
 
 ## Publish a release
 
@@ -25,6 +25,7 @@ npm ci --ignore-scripts       # clean, lockfile-pinned dependencies, no native b
 node --check index.js
 node --check client.js
 node --test test/local-paths.mjs test/preview.mjs test/preview-routing.mjs
+node test/remote-terminal.mjs
 node --test test/routes.mjs
 node test/render-check.mjs   # needs react + react-dom available
 npm pack --dry-run --json

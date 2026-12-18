@@ -264,6 +264,10 @@ Supported:
 * `session` channel `exec` requests via Git bash (preferred) or PowerShell:
   stdout/stderr separation, exit codes, stdin forwarding, sensible environment,
   cwd = `workspace/`.
+* PTY flags around `exec`: `pty-req` is accepted, `window-change` is
+  recorded, and stderr is merged into the channel as on a real PTY. This lets
+  the tests exercise the plugin's SSH terminal transport without installing an
+  OS-level pseudo-console.
 * SFTP subsystem (paramiko `SFTPServer` + custom `SFTPServerInterface`) rooted
   at `workspace/`: `list_folder`/`readdir`, `stat`, `lstat`, `open` (read/write),
   `remove`/`unlink`, `mkdir`, `rmdir`, `rename`, `realpath`, `canonicalize`,
@@ -283,8 +287,10 @@ Supported:
 
 Not supported (intentional):
 
-* Interactive shell channels / PTY allocation (`shell`, `pty-req`) are rejected.
-  The plugin test only needs exec + SFTP.
+* Direct interactive `shell` requests and real OS-level PTY allocation. The
+  test double uses pipes even when `pty-req` is accepted, so terminal job
+  control and signal-to-process-group behavior are not simulated; real hosts
+  provide a real PTY.
 * Port forwarding, agent forwarding, X11 forwarding.
 * `scp` protocol (legacy `scp -t`/`scp -f` exec); use SFTP instead.
 * Containment for `exec`: commands run as your Windows user and can read/write

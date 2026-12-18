@@ -11,6 +11,7 @@ import assert from 'node:assert/strict'
 import { Vault, readSSHSCPerVault, vaultPath } from '../lib/vault.js'
 import { RemoteConnection } from '../lib/ssh.js'
 import { createRemoteTools } from '../lib/tools.js'
+import { createRemoteTerminalStack, RemoteSubprocessRuntime } from '../lib/terminal.js'
 import { RemoteWorkspace } from '../index.js'
 
 const HOST = '127.0.0.1'
@@ -447,6 +448,7 @@ await check('read-only remote workspace hides mutating local tools via restricti
     assert.equal(names.includes(name), false, `${name} must be omitted in read-only mode`)
   }
   assert.ok(restrictions.some((filter) => filter.deny?.includes('write') && filter.deny.includes('edit') && filter.deny.includes('apply_patch') && filter.deny.includes('bash') && filter.deny.includes('pwsh')))
+  assert.ok(restrictions.some((filter) => ['terminal_open', 'terminal_send', 'terminal_signal'].every((name) => filter.deny?.includes(name))))
   await manager.removeRemoteWorkspace('ro-ws')
   await manager.dispose()
 })
@@ -615,6 +617,178 @@ await check('tool read_image: fetches bytes over SFTP and returns an image conte
     () => readImage.execute({ file_path: 'preview.txt' }, exec),
     /does not declare a supported image format/,
   )
+})
+
+await check('terminal: remote shell environment and workspace directory are resolved', async () => {
+  const stack = createRemoteTerminalStack({
+    getConnection: async () => connection,
+    localRoots: [localWorkspace],
+    fallbackRoot: '.',
+  })
+  const environment = await stack.subprocess.terminalEnvironment()
+  assert.equal(environment.platform, connection.platform)
+  assert.ok(typeof environment.defaultShell === 'string' && environment.defaultShell.length > 0)
+  assert.equal(await stack.workingDirectory.ensure({}, new AbortController().signal), connection.remoteRoot)
+  assert.equal(stack.workingDirectory.get({}), connection.remoteRoot)
+  await assert.rejects(
+    () => stack.subprocess.resolveExecutable('definitely-missing-shell'),
+    (error) => error.name === 'SubprocessExecutableNotFoundError',
+  )
+})
+
+await check('terminal: SSH PTY shell runs in the mapped remote directory with the requested environment', async () => {
+  if (connection.loginShell === 'cmd') {
+    console.log('      (interactive shell check skipped: cmd login is not exercised by the harness)')
+    return
+  }
+  const stack = createRemoteTerminalStack({
+    getConnection: async () => connection,
+    localRoots: [localWorkspace],
+    fallbackRoot: '.',
+  })
+  const remoteSubdir = connection.joinRemote(connection.remoteRoot, 'terminal-dir')
+  await connection.mkdirp(remoteSubdir)
+  const environment = await stack.subprocess.terminalEnvironment()
+  const shellPath = environment.defaultShell
+  const shellName = shellPath.toLowerCase().replace(/\\/g, '/').split('/').pop()
+  const isPowerShell = /^(pwsh|powershell)(\.exe)?$/.test(shellName)
+  const handle = await stack.subprocess.spawnTerminal({
+    argv: [shellPath, ...(isPowerShell ? ['-NoLogo'] : ['-i'])],
+    cwd: join(localWorkspace, 'terminal-dir'),
+    env: { PAGER: 'cat' },
+    cols: 90,
+    rows: 28,
+    terminalType: 'xterm-256color',
+    graceMs: 250,
+  })
+  let output = ''
+  handle.output.on('data', (chunk) => { output += chunk.toString('utf8') })
+  await handle.resize(120, 36)
+  await handle.write(isPowerShell
+    ? "Write-Output ('DSH_TERM' + '_OK:' + $PWD.Path + '|' + $env:TERM + '|' + $env:PAGER); exit 7\r"
+    : "printf 'DSH_TERM%s:%s|%s|%s\\n' '_OK' \"$(pwd -W 2>/dev/null || pwd)\" \"$TERM\" \"$PAGER\"; exit 7\r")
+  let timer
+  const outcome = await Promise.race([
+    handle.done,
+    new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`terminal did not exit; output=${JSON.stringify(output)}`)), 10000)
+    }),
+  ]).finally(() => clearTimeout(timer))
+  assert.equal(outcome.exitCode, 7)
+  // The command is built so its echoed text never contains the complete marker.
+  const marker = /DSH_TERM_OK:([^|\r\n]+)\|([^|\r\n]+)\|([^\r\n]+)/.exec(output)
+  assert.ok(marker, `missing terminal output: ${JSON.stringify(output)}`)
+  const [, printed, term, pager] = marker
+  assert.equal(term, 'xterm-256color')
+  assert.equal(pager, 'cat')
+  const normalize = (value) => String(value).replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+  assert.equal(normalize(printed), normalize(remoteSubdir))
+  await handle.terminate()
+})
+
+await check('terminal: terminating a live remote shell releases its channel', async () => {
+  if (connection.loginShell === 'cmd') return
+  const stack = createRemoteTerminalStack({
+    getConnection: async () => connection,
+    localRoots: [localWorkspace],
+    fallbackRoot: '.',
+  })
+  const environment = await stack.subprocess.terminalEnvironment()
+  const shellPath = environment.defaultShell
+  const shellArgs = /^(pwsh|powershell)(\.exe)?$/.test(shellPath.toLowerCase().split(/[\\/]/).pop()) ? ['-NoLogo'] : ['-i']
+  const handle = await stack.subprocess.spawnTerminal({
+    argv: [shellPath, ...shellArgs],
+    cwd: localWorkspace,
+    env: {},
+    cols: 80,
+    rows: 24,
+    terminalType: 'xterm-256color',
+    graceMs: 250,
+  })
+  handle.output.resume()
+  await handle.terminate()
+  await handle.done
+  await assert.rejects(() => handle.write('after-close'), (error) => error.code === 'TERMINAL_NOT_RUNNING')
+})
+
+await check('workspace: terminal services are isolated to the remote Agent and restored on teardown', async () => {
+  class MiniContext {
+    constructor() {
+      this.store = new Map()
+      this.labels = {}
+    }
+
+    get [Symbol.for('cordis.isolate')]() { return this.labels }
+
+    set [Symbol.for('cordis.isolate')](value) {
+      Object.defineProperty(this, Symbol.for('cordis.isolate'), {
+        value, configurable: true, writable: true, enumerable: false,
+      })
+    }
+
+    isolate(name) {
+      const child = Object.create(this)
+      const shadow = Object.create(this[Symbol.for('cordis.isolate')])
+      shadow[name] = Symbol(name)
+      Object.defineProperty(child, Symbol.for('cordis.isolate'), {
+        value: shadow, configurable: true, writable: true, enumerable: false,
+      })
+      return child
+    }
+
+    provide(name, value) {
+      const shadow = this[Symbol.for('cordis.isolate')]
+      const label = shadow[name] ?? (shadow[name] = Symbol(name))
+      if (this.store.has(label)) throw new Error(`duplicate service ${name}`)
+      this.store.set(label, value)
+      return () => { if (this.store.get(label) === value) this.store.delete(label) }
+    }
+
+    get(name) {
+      const label = this[Symbol.for('cordis.isolate')][name]
+      return label === undefined ? undefined : this.store.get(label)
+    }
+  }
+  const root = new MiniContext()
+  const localSubprocess = { name: 'local-subprocess' }
+  const localWorkingDirectory = { name: 'local-working-directory' }
+  const localSandbox = { name: 'local-sandbox' }
+  root.provide('subprocess', localSubprocess)
+  root.provide('workingDirectory', localWorkingDirectory)
+  root.provide('sandbox', localSandbox)
+  const ctx = root.isolate('agent')
+  ctx.effect = (factory) => {
+    const cleanup = factory()
+    return typeof cleanup === 'function' ? cleanup : () => {}
+  }
+  ctx.tools = { register: () => () => {}, restrict: () => () => {} }
+  ctx.systemPrompt = { section: () => () => {} }
+  const placeholder = join(home, 'terminal-agent-placeholder')
+  await mkdir(placeholder, { recursive: true })
+  await vault.addWorkspaceMapping({
+    workspaceId: 'terminal-agent-ws',
+    localPath: placeholder,
+    connectionId: profileId,
+    remoteRoot: '.',
+    title: 'terminal agent',
+    readOnly: false,
+  })
+  const agent = { session: { id: 'terminal-agent-session', header: { cwd: placeholder } }, ctx }
+  const manager = new RemoteWorkspace({ get: () => undefined, on: () => () => {} }, vault)
+  await manager.registerForAgent(agent)
+  assert.ok(ctx.get('subprocess') instanceof RemoteSubprocessRuntime)
+  assert.notEqual(ctx.get('subprocess'), localSubprocess)
+  assert.notEqual(ctx.get('workingDirectory'), localWorkingDirectory)
+  assert.notEqual(ctx.get('sandbox'), localSandbox)
+  assert.equal(root.get('subprocess'), localSubprocess)
+  assert.equal(root.get('workingDirectory'), localWorkingDirectory)
+  assert.equal(root.get('sandbox'), localSandbox)
+  assert.equal(root.isolate('other-agent').get('subprocess'), localSubprocess)
+  await manager.removeRemoteWorkspace('terminal-agent-ws')
+  await manager.dispose()
+  assert.equal(ctx.get('subprocess'), localSubprocess)
+  assert.equal(ctx.get('workingDirectory'), localWorkingDirectory)
+  assert.equal(ctx.get('sandbox'), localSandbox)
 })
 
 await check('vault: reload from disk decrypts', async () => {

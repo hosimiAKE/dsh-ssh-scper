@@ -18,12 +18,21 @@ shipped preview tab; for a Session in a remote workspace the plugin reads the
 file over SSH instead of from the empty local placeholder, so the click no
 longer ends in "file not found".
 
+The same remote selection applies to DeepSeek Harness's interactive terminals.
+Opening a terminal in the right Sidebar from a Session in a remote Workspace
+starts a shell over SSH on the remote host, in that Workspace's remote
+directory. The shipped terminal tab, shell picker, resize/reconnect behavior and
+model-facing `terminal_*` tools are kept; the plugin replaces only the
+execution provider behind them for remote Sessions. A local Session's terminal
+still starts on this machine.
+
 ## Compatibility
 
-This release (`1.0.0`) targets DeepSeek Harness `0.3.0-rc.2` and declares
-`engines.dsh: ^0.3.0-rc.2` — the 0.3 release line, including `0.3.0` final and
-later 0.3 patches. The plugin relies on that release's WebServer
-admission/owner-Peer contract and on the current slot shadowing semantics. It
+This release (`1.1.0`) targets the DeepSeek Harness 0.3 release line and declares
+`engines.dsh: ^0.3.0-rc.2`. It was developed and verified against `0.3.0-rc.4`.
+The plugin relies on that release line's WebServer admission/owner-Peer
+contract, current slot shadowing semantics, and Agent-scoped terminal execution
+provider resolution (`agent.ctx.get('subprocess')` and `workingDirectory`). It
 does not claim compatibility with the DSH 0.2.x line.
 
 ## Install
@@ -135,12 +144,14 @@ above remains the way to create a remote workspace then.
   the sidebar file tree, workspace-files browsing and workspace diff cards.
 - Remote: every model-facing workspace tool in sessions of that workspace
   (`read`, `write`, `edit`, `apply_patch`, `read_image`, `grep`, `glob`,
-  `bash`, `pwsh`), and the content of a file previewed from that Session's
+  `bash`, `pwsh`), the interactive sidebar terminal, the Agent `terminal_*`
+  tools, and the content of a file previewed from that Session's
   conversation. Read-only mode exposes only `read`, `read_image`, `grep`,
   `glob` and `remote_download`; inherited local `write`, `edit`,
-  `apply_patch`, `str_replace_editor`, `bash`, `pwsh` and `remote_upload`
-  are hidden through a tool restriction, never left callable against the
-  local placeholder.
+  `apply_patch`, `str_replace_editor`, `bash`, `pwsh`, `remote_upload` and
+  the Agent terminal write tools (`terminal_open`, `terminal_send`,
+  `terminal_signal`) are hidden through a tool restriction, never left
+  callable against the local placeholder or as an unrestricted remote shell.
 - The sidebar file tree therefore shows the empty placeholder, not the remote
   directory; use the agent's tools, a conversation file link, or the Settings
   page to inspect remote files.
@@ -214,6 +225,48 @@ The Host route behind it is `POST /api/dsh-ssh-scper/preview/read`; it passes
 the same web-server admission and owner check as the other plugin routes and
 never returns a credential.
 
+## Remote interactive terminals
+
+DSH's terminal controller resolves its execution providers from the owning
+Agent. For a Session in a remote Workspace the plugin installs Agent-scoped
+remote `subprocess`, `workingDirectory` and `sandbox` facades over the same SSH
+connection used by tools. Local Sessions and other Agents keep the shipped
+local providers.
+
+- **Sidebar terminal (user):** opens the selected remote shell in the remote
+  Workspace root on the remote host. The initial directory, shell picker, tab
+  title and resize/reconnect flow come from DSH's stock terminal UI. Shell
+  discovery (`zsh`, `bash`, `fish`, `pwsh`, `powershell`, `cmd`, as available)
+  runs on the remote host, not this machine.
+- **Agent terminals:** `terminal_open`, `terminal_send`, `terminal_read`,
+  `terminal_signal`, `terminal_close` and `terminal_list` use the same remote
+  PTY and working directory. A `cwd` passed by `terminal_open` is mapped from
+  the local placeholder path into the remote workspace (workspace-relative
+  paths stay relative to the root).
+- **Environment and shell:** the shell is started with DSH's requested `TERM`
+  (`xterm-256color`), dimensions, Agent environment (for example
+  `DSH_SESSION_ID`, `PAGER`, `GIT_PAGER`) and the remote user's own
+  environment. No local shell or helper process is started for the terminal.
+- **Exit and cleanup:** closing a tab closes the SSH PTY channel; closing the
+  remote shell reports its exit code in DSH. If the SSH transport drops, the
+  terminal shows DSH's failed state; it is not silently restarted locally.
+
+Remote terminals have the SSH user's full privileges on the remote host. They
+are not wrapped by DSH's local sandbox:
+
+- Agent-opened terminals in a restricted DSH sandbox mode (`read-only` or
+  `workspace-write`) fail with `REMOTE_SANDBOX_UNAVAILABLE` instead of running
+  unconfined under a sandbox badge. Use a remote Session in
+  `danger-full-access`, or open a user terminal in the sidebar (DSH user
+  terminals are independent of the Agent sandbox by design).
+- SSH exec channels do not expose the remote foreground process group. DSH's
+  terminal remains fully interactive, but Agent `terminal_send` readiness falls
+  back to output silence/timeout instead of `stdin_read`; hand-back may ask for
+  confirmation. Signals are sent through the SSH signal request.
+- Read-only remote Workspaces hide the Agent terminal writing tools. A sidebar
+  terminal opened by the person still runs with the remote user's privileges,
+  like other user terminals in DSH.
+
 ## Security model
 
 - Passwords and key passphrases are stored in `$DSH_HOME/dsh-ssh-scper/vault.json`,
@@ -245,10 +298,12 @@ never returns a credential.
   back. The script is a local chooser: no file content leaves the machine.
 - Remote file tools are confined to the configured workspace root, including
   case-insensitive Windows containment and both Windows SFTP path spellings.
-  `bash`/`pwsh` are normal shells on the remote host and are not confined; use
-  read-only mode when the session should not run commands. Read-only mode
-  removes inherited local workspace tools as well as registering only the
-  remote read set.
+  `bash`/`pwsh` and remote terminals are normal shells on the remote host and
+  are not confined by the DSH local sandbox; they run with the SSH user's
+  privileges. Use read-only mode when the session should not run commands;
+  read-only mode removes inherited local workspace tools, hides the Agent
+  terminal writing tools, and registers only the remote read set. A terminal
+  opened by the person in the sidebar remains a user action.
 
 ## How remote tools work
 
@@ -273,6 +328,11 @@ OS and shells, and then serves all tools over that connection:
   local.
 - `remote_upload` / `remote_download` move file bytes over SFTP, preserving the
   executable bit as described above.
+- Interactive terminals allocate a PTY on that same SSH connection for the Agent's
+  scoped subprocess provider. The terminal controller receives the remote
+  `subprocess` and `workingDirectory` facades from the Agent context, so its
+  stock shell picker, screen buffer, resize, reconnect and terminal tools keep
+  working unchanged. Local Sessions never see these facades.
 
 No `.dsh-ssh/agent.py` is installed now. Existing copies from ≤0.5.0 are
 harmless and can be deleted manually; they are never started by this release.
@@ -295,6 +355,15 @@ harmless and can be deleted manually; they are never started by this release.
   forgets that mapping until the Session is prompted again, while a
   remote-workspace Session is recognized from its bound `cwd` regardless.
 - `bash` / `pwsh` run with the SSH user's full privileges on the remote host.
+- Interactive remote terminals reuse the Session's SSH connection. If it drops,
+  the open terminal enters DSH's failed state; reopening creates a new remote
+  terminal (there is no local fallback).
+- SSH exec channels do not expose the remote foreground process group, so Agent
+  terminal readiness falls back to output silence/timeout and hand-back may ask
+  for confirmation. The sidebar terminal UI itself remains fully interactive.
+- Agent terminals in restricted DSH sandbox modes fail with
+  `REMOTE_SANDBOX_UNAVAILABLE`; the sidebar user terminal and
+  `danger-full-access` Agent terminals run with the remote user's privileges.
 - The local side of `remote_upload` / `remote_download` is limited to the
   session's local DSH workspace directory — for a remote workspace that is the
   local placeholder directory `$DSH_HOME/dsh-ssh-scper/workspaces/…` that the
@@ -313,18 +382,27 @@ harmless and can be deleted manually; they are never started by this release.
 
 ## Verification performed
 
-- `test/integration.mjs` — 33 checks against the bundled loopback paramiko
-  SSH/SFTP server. The suite was run twice on Windows: once with the Git Bash
-  login harness (port 2222) and once with `--shell pwsh` (port 2223, Windows
-  PowerShell login). Both runs passed. Coverage includes the vault/host-key
-  flow, dead-transport rebuild, native platform and shell detection, SFTP
-  read/write/list, `glob`/`grep`, the complete native tool set (`read`, `write`,
-  `edit`, `apply_patch`, `read_image`, `glob`, `grep`, `bash`, `pwsh`,
-  `remote_upload`, `remote_download`), patch preflight/atomic refusal and
-  add/update/move/delete commits, shell timeout and exit markers, read-only
-  tool omission plus the inherited-tool restriction, key auth, vault import and
-  reload, remote-workspace binding, transfer confinement, and remote preview
-  reads.
+- `test/integration.mjs` — 37 checks against the bundled loopback paramiko
+  SSH/SFTP server. The suite was run on Windows against both the Git Bash login
+  harness (port 2222) and `--shell pwsh` (port 2223, Windows PowerShell login);
+  both runs passed. Coverage includes the vault/host-key flow, dead-transport
+  rebuild, native platform and shell detection, SFTP read/write/list,
+  `glob`/`grep`, the complete native tool set (`read`, `write`, `edit`,
+  `apply_patch`, `read_image`, `glob`, `grep`, `bash`, `pwsh`, `remote_upload`,
+  `remote_download`), patch preflight/atomic refusal and add/update/move/delete
+  commits, shell timeout and exit markers, read-only tool omission plus the
+  inherited-tool restriction, key auth, vault import and reload,
+  remote-workspace binding, transfer confinement, remote preview reads, and
+  remote terminals: environment/root resolution, PTY shell I/O, resize and
+  environment propagation, exit codes and termination for Git Bash and Windows
+  PowerShell shells, plus Agent-scoped service isolation and restore.
+- `test/remote-terminal.mjs` — 12 no-server checks for terminal command
+  construction (POSIX, PowerShell, cmd and Git Bash quoting), PTY handle I/O,
+  resize, signals, exit and error settlement, idempotent termination, remote
+  shell-environment and executable discovery (including PowerShell
+  `Get-Command` and cmd absolute paths), remote cwd mapping and confinement,
+  directory validation, the restricted-sandbox guard, and Agent-scope service
+  isolation including overlapping reload cleanup.
 - `test/remote-env.mjs` — 11 no-server checks for POSIX and Windows workspace
   paths (including `/C:/...` and `C:/...` SFTP forms and case-insensitive
   Windows containment), shell quoting, PowerShell and POSIX `pwsh` wrappers,
@@ -380,9 +458,10 @@ host key, client key and fingerprint on first run:
 ```sh
 npm install                                 # ssh2, for both suites
 python test-ssh-server/server.py            # Git Bash login, 127.0.0.1:2222
-node --test test/integration.mjs            # 33 checks
+node --test test/integration.mjs            # 37 checks, including remote terminals
 node test-ssh-server/verify.js              # 9 steps at the ssh2 layer
 node test/remote-env.mjs                    # 11 POSIX/Windows adapter checks
+node test/remote-terminal.mjs                # 12 remote-terminal unit checks (no server)
 ```
 
 To exercise a Windows-native PowerShell login, start a second copy on another

@@ -24,6 +24,7 @@ import { dirname, join, parse, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { classifyPreview, imageMimeOf, previewCapFor, PREVIEW_IMAGE_BYTES } from './lib/preview.js'
 import { createRemoteTools } from './lib/tools.js'
+import { createRemoteTerminalStack, installRemoteTerminalServices } from './lib/terminal.js'
 import { RemoteConnection, RemoteError } from './lib/ssh.js'
 import { Vault, VaultError, readSSHSCPerVault, vaultPath } from './lib/vault.js'
 
@@ -862,6 +863,20 @@ class RemoteWorkspace {
       })
       const disposers = []
       const registrationFailures = []
+      // The terminal controller resolves its execution providers from this
+      // Agent's context. Install remote facades for subprocess/workingDirectory
+      // (and the sandbox seam) before the Agent can open any DSH terminal.
+      try {
+        const terminalStack = createRemoteTerminalStack({
+          getConnection: () => manager.connectionForAgent(agent),
+          localRoots: [binding?.localPath, agent.session?.header?.cwd].filter((root) => typeof root === 'string' && root !== ''),
+          fallbackRoot: binding !== null ? binding.remoteRoot : (global?.remoteRoot ?? ''),
+        })
+        const terminal = installRemoteTerminalServices(agent.ctx, terminalStack)
+        if (terminal.installed) disposers.push(() => terminal.dispose())
+      } catch (error) {
+        manager.lastError = `remote terminal setup skipped: ${String(error?.message ?? error)}`
+      }
       // In read-only mode the createRemoteTools() factory omits mutating
       // tools. Restrict inherited local tools with the same names as well:
       // otherwise the shipped local write/edit/apply_patch/bash/pwsh would
@@ -869,7 +884,7 @@ class RemoteWorkspace {
       if (readOnly && typeof agent.ctx.tools.restrict === 'function') {
         try {
           disposers.push(agent.ctx.tools.restrict({
-            deny: ['write', 'edit', 'apply_patch', 'str_replace_editor', 'bash', 'pwsh', 'remote_upload'],
+            deny: ['write', 'edit', 'apply_patch', 'str_replace_editor', 'bash', 'pwsh', 'remote_upload', 'terminal_open', 'terminal_send', 'terminal_signal'],
           }))
         } catch (error) {
           manager.lastError = `read-only restriction skipped: ${String(error?.message ?? error)}`
@@ -1074,6 +1089,9 @@ function promptTextFor(snapshot) {
     ...(snapshot.title === '' ? [] : [`DSH Workspace: ${snapshot.title}.`]),
     `Workspace root on the remote host: \`${snapshot.remoteRoot}\`. ${mode}`,
     'The workspace tools `read`, `write`, `edit`, `apply_patch`, `read_image`, `grep`, `glob`, `bash` and `pwsh` all run on that remote host, not on the local machine. Relative paths resolve against the remote workspace root, and results show remote paths. In read-only mode only the reading tools are available.',
+    snapshot.readOnly
+      ? 'The Agent terminal write tools are disabled in read-only mode; a terminal you open yourself in the sidebar still runs on the remote host.'
+      : 'The DSH sidebar terminal and the Agent terminal tools run on the remote host in the remote workspace directory, not on the local machine.',
     'Use `bash` for POSIX hosts and `pwsh` for Windows hosts. Each shell tool uses the remote host\'s own shell (POSIX sh/bash or Windows PowerShell); the model-facing tool names stay native to DSH.',
     'No Python, Node, ripgrep or uploaded helper is needed on the remote host: file reads/writes, recursive search and uploads use SFTP directly.',
     'The local session workspace directory is not used by those tools. `remote_upload` / `remote_download` move files between the local and remote host, but on the local side they are restricted to this session\'s local DSH workspace directory (the folder shown in the sidebar). Put files there before uploading; downloaded files land there.',
